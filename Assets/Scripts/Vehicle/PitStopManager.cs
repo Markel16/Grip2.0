@@ -29,7 +29,15 @@ public sealed class PitStopManager : MonoBehaviour
     [SerializeField, Min(0.1f)] private float serviceSeconds = 3f;
     [SerializeField, Min(0f)] private float missPenaltySeconds = 0.8f;
     [SerializeField, Min(0.01f)] private float timingPulseSpeed = 1.6f;
-    [SerializeField, Range(0.01f, 0.2f)] private float perfectTimingTolerance = 0.045f;
+    [Tooltip("Llena el depósito al terminar la parada.")]
+    [SerializeField] private bool refuelOnService = true;
+
+    // Tamaños del minijuego, en fracción del ancho del círculo. El acierto se comprueba con estos mismos valores
+    // que se dibujan: vale solo cuando el borde del círculo amarillo está dentro del anillo verde.
+    private const float GreenOuterRadius = 0.354f;
+    private const float GreenInnerRadius = GreenOuterRadius * 0.72f;
+    private const float PulseMinRadius = 0.08f;
+    private const float PulseMaxRadius = 0.46f;
 
     [Header("AI strategy")]
     [SerializeField, Range(0f, 100f)] private float aiWearPitThreshold = 45f;
@@ -225,9 +233,8 @@ public sealed class PitStopManager : MonoBehaviour
 
     private void RegisterPlayerHit()
     {
-        float pulse = (Mathf.Sin(pulseTime * timingPulseSpeed) + 1f) * 0.5f;
-        float timingError = Mathf.Abs(pulse - 0.72f);
-        if (timingError > perfectTimingTolerance)
+        float pulseRadius = CurrentPulseRadius;
+        if (pulseRadius < GreenInnerRadius || pulseRadius > GreenOuterRadius)
         {
             misses++;
             statusMessage = "Fallaste el timing. ¡Inténtalo otra vez!";
@@ -240,7 +247,18 @@ public sealed class PitStopManager : MonoBehaviour
         {
             serviceTimer = serviceSeconds + misses * missPenaltySeconds;
             stopState = StopState.Servicing;
-            statusMessage = "Cambio de ruedas en curso...";
+            statusMessage = refuelOnService ? "Cambio de ruedas y repostaje en curso..." : "Cambio de ruedas en curso...";
+        }
+    }
+
+    private float CurrentPulseRadius =>
+        Mathf.Lerp(PulseMinRadius, PulseMaxRadius, (Mathf.Sin(pulseTime * timingPulseSpeed) + 1f) * 0.5f);
+
+    private void Refuel(ArcadeCarController car)
+    {
+        if (refuelOnService && car != null)
+        {
+            car.Refuel(car.FuelCapacityLiters);
         }
     }
 
@@ -249,6 +267,7 @@ public sealed class PitStopManager : MonoBehaviour
         if (activeAI != null)
         {
             activeAICar.ReplaceTires();
+            Refuel(activeAICar);
             aiCarsAlreadyServiced.Add(activeAICar);
             aiCarsHeadingToPit.Remove(activeAICar);
             Transform exit = transform.Find("PitExitZone");
@@ -264,6 +283,7 @@ public sealed class PitStopManager : MonoBehaviour
         else if (playerCar != null)
         {
             playerCar.ReplaceTires();
+            Refuel(playerCar);
             playerCar.SetPitStopHold(false);
             playerServiceCompletedInLane = true;
         }
@@ -357,15 +377,14 @@ public sealed class PitStopManager : MonoBehaviour
     private void DrawTimingTarget(Rect rect)
     {
         float center = rect.width * 0.5f;
-        float targetRadius = rect.width * 0.354f;
-        float pulse = (Mathf.Sin(pulseTime * timingPulseSpeed) + 1f) * 0.5f;
-        float pulseRadius = Mathf.Lerp(rect.width * 0.08f, rect.width * 0.46f, pulse);
+        float targetRadius = rect.width * GreenOuterRadius;
+        float pulseRadius = rect.width * CurrentPulseRadius;
 
         GUI.color = new Color(0.15f, 0.85f, 0.45f, 0.95f);
         GUI.DrawTexture(new Rect(rect.x + center - targetRadius, rect.y + center - targetRadius,
             targetRadius * 2f, targetRadius * 2f), circleTexture);
         GUI.color = new Color(0.06f, 0.08f, 0.1f, 1f);
-        float innerRadius = targetRadius * 0.72f;
+        float innerRadius = rect.width * GreenInnerRadius;
         GUI.DrawTexture(new Rect(rect.x + center - innerRadius, rect.y + center - innerRadius,
             innerRadius * 2f, innerRadius * 2f), circleTexture);
         GUI.color = new Color(1f, 0.75f, 0.12f, 0.8f);

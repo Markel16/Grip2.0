@@ -27,6 +27,8 @@ public sealed class ArcadeCarController : MonoBehaviour
     [SerializeField] private Rigidbody vehicleBody;
     [SerializeField] private WheelSetup[] wheels = System.Array.Empty<WheelSetup>();
     [SerializeField] private Vector3 localForwardDirection = Vector3.left;
+    [Tooltip("Calcula el 'delante' a partir de hacia dónde ruedan los WheelCollider, en vez de usar Local Forward Direction.")]
+    [SerializeField] private bool detectForwardFromWheels = true;
 
     [Header("Input Actions")]
     [SerializeField] private InputActionReference moveAction;
@@ -54,6 +56,29 @@ public sealed class ArcadeCarController : MonoBehaviour
     [Tooltip("Velocidad a partir de la cual los baches se notan al máximo.")]
     [SerializeField, Min(1f)] private float fullBumpSpeedKph = 80f;
 
+    [Header("Estabilidad (F1)")]
+    [Tooltip("Cuánto se baja el centro de masas respecto al automático (metros, en el espacio del coche). Más negativo = se inclina menos en curva.")]
+    [SerializeField] private Vector3 centerOfMassOffset = new Vector3(0f, -0.35f, 0f);
+    [Tooltip("Carga aerodinámica: fuerza hacia abajo = coeficiente × velocidad² (m/s). Pega el coche al suelo y da más agarre cuanto más rápido va.")]
+    [SerializeField, Min(0f)] private float downforceCoefficient = 3f;
+    [Tooltip("Barra estabilizadora: cuánto se resiste el coche a inclinarse de lado en las curvas.")]
+    [SerializeField, Min(0f)] private float antiRollStiffness = 20f;
+    [Tooltip("Amortigua el balanceo lateral para que no rebote.")]
+    [SerializeField, Min(0f)] private float antiRollDamping = 4f;
+
+    [Header("Frenada (F1)")]
+    [Tooltip("Frena con las 4 ruedas repartiendo la fuerza con Front Brake Bias, en vez de usar el Brake Multiplier de cada rueda.")]
+    [SerializeField] private bool useBrakeBias = true;
+    [Tooltip("Parte de la frenada que hacen las ruedas que giran (delanteras). En F1 ronda el 0,55–0,6.")]
+    [SerializeField, Range(0f, 1f)] private float frontBrakeBias = 0.58f;
+    [Tooltip("Deceleración extra al frenar (m/s²) a máxima velocidad: simula los frenos de carbono y la carga aerodinámica. 9,8 = 1 g.")]
+    [SerializeField, Min(0f)] private float brakeAssistDeceleration = 30f;
+    [Tooltip("Parte de esa deceleración extra que queda a baja velocidad (en F1 se frena mucho más fuerte a alta velocidad).")]
+    [SerializeField, Range(0f, 1f)] private float lowSpeedBrakeAssist = 0.35f;
+    [Tooltip("Si vas hacia delante, la tecla de marcha atrás (S / abajo) frena; solo da marcha atrás casi parado.")]
+    [SerializeField] private bool reverseKeyBrakesWhenMoving = true;
+    [SerializeField, Min(0f)] private float reverseEngageSpeedKph = 3f;
+
     private readonly List<InputAction> actionsEnabledByThisController = new List<InputAction>();
     private float steeringInput;
     private float throttleInput;
@@ -66,7 +91,9 @@ public sealed class ArcadeCarController : MonoBehaviour
     public float FuelCapacityLiters => fuelCapacityLiters;
     public float FuelRemainingLiters => fuelRemainingLiters;
     public float CurrentSpeedKph => vehicleBody != null ? vehicleBody.linearVelocity.magnitude * 3.6f : 0f;
-    public Vector3 WorldForward => transform.TransformDirection(localForwardDirection.normalized);
+    public Vector3 WorldForward => transform.TransformDirection(LocalForward);
+    private Vector3 resolvedLocalForward;
+    private bool localForwardResolved;
     public float SurfaceRoughness { get; private set; }
     public float AverageTireWearPercent
     {
@@ -98,6 +125,19 @@ public sealed class ArcadeCarController : MonoBehaviour
     {
         fuelCapacityLiters = Mathf.Max(0.1f, fuelCapacityLiters);
         fuelRemainingLiters = Mathf.Clamp(fuelRemainingLiters, 0f, fuelCapacityLiters);
+        ApplyCenterOfMass();
+    }
+
+    // Un F1 lleva el peso muy pegado al suelo: bajar el centro de masas hace que se incline mucho menos al girar.
+    private void ApplyCenterOfMass()
+    {
+        if (vehicleBody == null)
+        {
+            return;
+        }
+
+        vehicleBody.ResetCenterOfMass();
+        vehicleBody.centerOfMass += centerOfMassOffset;
     }
 
     private void OnEnable()
@@ -143,20 +183,29 @@ public sealed class ArcadeCarController : MonoBehaviour
             handbrakeInput = 1f;
         }
 
-        Vector3 vehicleForward = transform.TransformDirection(localForwardDirection.normalized);
+        Vector3 vehicleForward = WorldForward;
         float forwardSpeedKph = vehicleBody == null
             ? 0f
             : Vector3.Dot(vehicleBody.linearVelocity, vehicleForward) * 3.6f;
 
-        float motorTorque = (throttleInput - reverseInput * reverseTorqueMultiplier) * maximumMotorTorque;
-        float engineDemand = Mathf.Max(throttleInput, reverseInput);
+        // Yendo hacia delante, la marcha atrás actúa como freno (como en un juego de F1).
+        float reverseDrive = reverseInput;
+        float totalBrake = brakeInput;
+        if (reverseKeyBrakesWhenMoving && reverseInput > 0f && forwardSpeedKph > reverseEngageSpeedKph)
+        {
+            totalBrake = Mathf.Max(totalBrake, reverseInput);
+            reverseDrive = 0f;
+        }
+
+        float motorTorque = (throttleInput - reverseDrive * reverseTorqueMultiplier) * maximumMotorTorque;
+        float engineDemand = Mathf.Max(throttleInput, reverseDrive);
         fuelRemainingLiters = Mathf.Max(
             0f,
             fuelRemainingLiters - engineDemand * fuelConsumptionPerSecond * Time.fixedDeltaTime);
 
         if ((forwardSpeedKph >= maximumSpeedKph && motorTorque > 0f)
             || (forwardSpeedKph <= -maximumSpeedKph && motorTorque < 0f)
-            || brakeInput > 0f
+            || totalBrake > 0f
             || fuelRemainingLiters <= 0f)
         {
             motorTorque = 0f;
@@ -185,16 +234,110 @@ public sealed class ArcadeCarController : MonoBehaviour
             wheelCollider.steerAngle = wheel.Steers ? steerAngle : 0f;
             wheelCollider.motorTorque = wheel.IsDriven ? motorTorque : 0f;
 
-            float appliedBrake = brakeInput * maximumBrakeTorque;
+            // Con reparto de frenada: las 4 ruedas frenan; las que giran se llevan Front Brake Bias.
+            float wheelBrakeShare = useBrakeBias
+                ? 2f * (wheel.Steers ? frontBrakeBias : 1f - frontBrakeBias)
+                : wheel.BrakeMultiplier;
+            float appliedBrake = totalBrake * maximumBrakeTorque * wheelBrakeShare;
             if (wheel.UsesHandbrake)
             {
-                appliedBrake = Mathf.Max(appliedBrake, handbrakeInput * maximumHandbrakeTorque);
+                appliedBrake = Mathf.Max(appliedBrake, handbrakeInput * maximumHandbrakeTorque * (useBrakeBias ? 1f : wheel.BrakeMultiplier));
             }
 
-            wheelCollider.brakeTorque = appliedBrake * wheel.BrakeMultiplier;
+            wheelCollider.brakeTorque = appliedBrake;
         }
 
+        ApplyBrakeAssist(totalBrake, forwardSpeedKph);
+        ApplyAerodynamicsAndAntiRoll();
         ApplySurfaceEffects();
+    }
+
+    // Los neumáticos solos no pasan de ~1 g; un F1 frena a 4–5 g gracias a los frenos de carbono y la carga aerodinámica.
+    // Esta fuerza extra va contra el movimiento, es mayor a alta velocidad y nunca hace que el coche vaya hacia atrás.
+    private void ApplyBrakeAssist(float brake, float forwardSpeedKph)
+    {
+        if (vehicleBody == null || brake <= 0f || brakeAssistDeceleration <= 0f || !AnyWheelGrounded())
+        {
+            return;
+        }
+
+        Vector3 horizontalVelocity = Vector3.ProjectOnPlane(vehicleBody.linearVelocity, transform.up);
+        float speed = horizontalVelocity.magnitude;
+        if (speed < 0.1f)
+        {
+            return;
+        }
+
+        float speedFactor = Mathf.Clamp01(Mathf.Abs(forwardSpeedKph) / maximumSpeedKph);
+        float deceleration = brake * brakeAssistDeceleration * Mathf.Lerp(lowSpeedBrakeAssist, 1f, speedFactor);
+        float maximumThisStep = speed / Time.fixedDeltaTime;
+        vehicleBody.AddForce(-horizontalVelocity.normalized * Mathf.Min(deceleration, maximumThisStep), ForceMode.Acceleration);
+    }
+
+    private void ApplyAerodynamicsAndAntiRoll()
+    {
+        if (vehicleBody == null || !AnyWheelGrounded())
+        {
+            return;
+        }
+
+        // Carga aerodinámica: empuja hacia abajo según la velocidad, como los alerones.
+        float speed = Vector3.ProjectOnPlane(vehicleBody.linearVelocity, transform.up).magnitude;
+        vehicleBody.AddForce(-transform.up * (downforceCoefficient * speed * speed));
+
+        // Barra estabilizadora: un par que devuelve el coche a horizontal (balanceo en curva y cabeceo al frenar).
+        // El giro alrededor del eje vertical (la dirección) no se toca.
+        // Se endereza respecto al suelo que pisan las ruedas, no respecto a la horizontal, para no luchar contra las rampas.
+        Vector3 groundUp = GetGroundNormal();
+        float tiltDegrees = Vector3.Angle(transform.up, groundUp);
+        if (tiltDegrees > 60f)
+        {
+            // Volcado: no se intenta enderezar, solo es para las curvas.
+            return;
+        }
+
+        Vector3 tiltAxis = Vector3.Cross(transform.up, groundUp);
+        Vector3 tiltRate = Vector3.ProjectOnPlane(vehicleBody.angularVelocity, transform.up);
+        Vector3 correction = tiltAxis.normalized * (tiltDegrees * Mathf.Deg2Rad * antiRollStiffness) - tiltRate * antiRollDamping;
+        if (tiltAxis.sqrMagnitude < 0.000001f)
+        {
+            correction = -tiltRate * antiRollDamping;
+        }
+
+        vehicleBody.AddTorque(correction, ForceMode.Acceleration);
+    }
+
+    private Vector3 GetGroundNormal()
+    {
+        Vector3 sum = Vector3.zero;
+        foreach (WheelSetup wheel in wheels)
+        {
+            WheelCollider wheelCollider = wheel != null && wheel.Tire != null ? wheel.Tire.Collider : null;
+            if (wheelCollider != null && wheelCollider.GetGroundHit(out WheelHit hit))
+            {
+                sum += hit.normal;
+            }
+        }
+
+        return sum.sqrMagnitude > 0.0001f ? sum.normalized : Vector3.up;
+    }
+
+    private bool AnyWheelGrounded()
+    {
+        if (wheels == null)
+        {
+            return false;
+        }
+
+        foreach (WheelSetup wheel in wheels)
+        {
+            if (wheel != null && wheel.Tire != null && wheel.Tire.Collider != null && wheel.Tire.Collider.isGrounded)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void ApplySurfaceEffects()
@@ -254,8 +397,58 @@ public sealed class ArcadeCarController : MonoBehaviour
         }
     }
 
+    private Vector3 LocalForward
+    {
+        get
+        {
+            // Fuera de Play se recalcula siempre, por si se giran las ruedas en el editor.
+            if (!localForwardResolved || !Application.isPlaying)
+            {
+                resolvedLocalForward = ResolveLocalForward();
+                localForwardResolved = Application.isPlaying;
+            }
+
+            return resolvedLocalForward;
+        }
+    }
+
+    // Un WheelCollider empuja siempre hacia su eje Z, así que la media de las ruedas es el delante real del coche.
+    private Vector3 ResolveLocalForward()
+    {
+        Vector3 declared = localForwardDirection.sqrMagnitude > 0.0001f ? localForwardDirection.normalized : Vector3.forward;
+        if (!detectForwardFromWheels || wheels == null)
+        {
+            return declared;
+        }
+
+        Vector3 sum = Vector3.zero;
+        foreach (WheelSetup wheel in wheels)
+        {
+            WheelCollider wheelCollider = wheel != null && wheel.Tire != null ? wheel.Tire.Collider : null;
+            if (wheelCollider != null)
+            {
+                sum += transform.InverseTransformDirection(wheelCollider.transform.forward);
+            }
+        }
+
+        sum.y = 0f;
+        if (sum.sqrMagnitude < 0.0001f)
+        {
+            return declared;
+        }
+
+        Vector3 detected = sum.normalized;
+        if (Application.isPlaying && Vector3.Angle(detected, declared) > 30f)
+        {
+            Debug.LogWarning($"'{name}': las ruedas empujan hacia {detected} (local) pero Local Forward Direction es {declared}. Se usa la de las ruedas.", this);
+        }
+
+        return detected;
+    }
+
     private void OnValidate()
     {
+        localForwardResolved = false;
         maximumSpeedKph = Mathf.Max(1f, maximumSpeedKph);
         fuelCapacityLiters = Mathf.Max(0.1f, fuelCapacityLiters);
         fuelRemainingLiters = Mathf.Clamp(fuelRemainingLiters, 0f, fuelCapacityLiters);

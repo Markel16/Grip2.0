@@ -20,6 +20,8 @@ public sealed class RaceHudController : MonoBehaviour
     [SerializeField] private TMP_Text positionText;
     [SerializeField] private TMP_Text fuelText;
     [SerializeField] private TMP_Text tireWearText;
+    [Tooltip("Texto de la velocidad. Si se deja vacío se crea uno abajo a la derecha con el estilo del texto de vueltas.")]
+    [SerializeField] private TMP_Text speedText;
     [SerializeField] private Slider fuelSlider;
     [SerializeField] private Image frontLeftIndicator;
     [SerializeField] private Image frontRightIndicator;
@@ -46,7 +48,56 @@ public sealed class RaceHudController : MonoBehaviour
     {
         totalLaps = Mathf.Max(1, totalLaps);
         currentLap = Mathf.Clamp(currentLap, 1, totalLaps);
+        if (speedText == null)
+        {
+            speedText = CreateSpeedText();
+        }
+
         RefreshHud();
+    }
+
+    private TMP_Text CreateSpeedText()
+    {
+        TMP_Text style = lapsText != null ? lapsText : fuelText;
+        Canvas canvas = style != null ? style.canvas : GetComponentInParent<Canvas>();
+        if (canvas == null)
+        {
+            Debug.LogWarning("RaceHudController: no hay Canvas para crear el velocímetro. Asigna un texto en 'Speed Text'.", this);
+            return null;
+        }
+
+        GameObject speedObject = new GameObject("SpeedText", typeof(RectTransform));
+        speedObject.transform.SetParent(canvas.transform, false);
+        RectTransform rect = (RectTransform)speedObject.transform;
+        rect.anchorMin = new Vector2(1f, 0f);
+        rect.anchorMax = new Vector2(1f, 0f);
+        rect.pivot = new Vector2(1f, 0f);
+        rect.anchoredPosition = new Vector2(-40f, 30f);
+        rect.sizeDelta = new Vector2(420f, 110f);
+
+        TextMeshProUGUI text = speedObject.AddComponent<TextMeshProUGUI>();
+        if (style != null)
+        {
+            text.font = style.font;
+            text.color = style.color;
+        }
+
+        text.fontSize = style != null ? style.fontSize * 1.8f : 64f;
+        text.fontStyle = FontStyles.Bold;
+        text.alignment = TextAlignmentOptions.BottomRight;
+        text.raycastTarget = false;
+        return text;
+    }
+
+    private void RefreshSpeed()
+    {
+        if (speedText == null || playerCar == null)
+        {
+            return;
+        }
+
+        int speed = Mathf.RoundToInt(playerCar.CurrentSpeedKph);
+        speedText.text = $"{speed}<size=50%> km/h</size>";
     }
 
     private void Update()
@@ -108,6 +159,7 @@ public sealed class RaceHudController : MonoBehaviour
         RefreshPosition();
         RefreshFuel();
         RefreshTireWear();
+        RefreshSpeed();
     }
 
     private void RefreshPosition()

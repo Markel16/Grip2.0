@@ -1,16 +1,27 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
 
+
+[ExecuteAlways]
 [DisallowMultipleComponent]
 [RequireComponent(typeof(Camera))]
 public sealed class CarFollowCamera : MonoBehaviour
 {
     private enum ViewKind
     {
-        // Sigue al coche desde detrás con suavizado, como la cámara de TV.
+
         Chase,
-        // Fija al coche (T-Cam, cockpit, morro): se mueve y se inclina con él.
+
         Mounted
+    }
+
+    private enum ForwardAxis
+    {
+        Auto,
+        PlusZ,
+        MinusZ,
+        PlusX,
+        MinusX
     }
 
     [System.Serializable]
@@ -57,15 +68,16 @@ public sealed class CarFollowCamera : MonoBehaviour
     [SerializeField, Min(0.01f)] private float mountedNearClipPlane = 0.05f;
 
     [Header("Car Forward")]
-    [Tooltip("Aprende hacia dónde avanza de verdad el coche en vez de fiarse solo del eje del ArcadeCarController. Corrige las cámaras que miran de lado.")]
-    [SerializeField] private bool learnForwardFromMotion = true;
+    [Tooltip("Eje del coche que es su morro. Auto: lo aprende al conducir y lo dice en la consola; después puedes fijarlo aquí para que la cámara salga bien desde el principio.")]
+    [SerializeField] private ForwardAxis carForwardAxis = ForwardAxis.Auto;
     [SerializeField, Min(1f)] private float learnForwardMinSpeedKph = 15f;
     [SerializeField, Min(0f)] private float learnForwardSmoothing = 2f;
 
     [Header("Heading")]
-    [Tooltip("Por encima de esta velocidad la cámara se orienta según la dirección real de movimiento del coche.")]
-    [SerializeField, Min(0f)] private float velocityHeadingMinSpeedKph = 5f;
+    [Tooltip("Rapidez con la que la cámara vuelve detrás del morro tras un giro, un trompo o un choque.")]
     [SerializeField, Min(0f)] private float headingSmoothing = 4f;
+    [Tooltip("Si el coche está más inclinado que esto (volcado o de lado), la cámara no gira con él hasta que vuelva a estar sobre las ruedas.")]
+    [SerializeField, Range(0f, 90f)] private float maximumTiltForHeading = 60f;
 
     [Header("Smoothing")]
     [SerializeField, Min(0f)] private float positionSmoothing = 8f;
@@ -105,13 +117,14 @@ public sealed class CarFollowCamera : MonoBehaviour
     private int currentViewIndex;
     private float viewNameTimer;
     private Vector3 heading;
-    private bool headingFromVelocity;
     private Vector3 localCarForward;
     private bool localForwardFromMotion;
+    private bool learnedForwardReported;
     private Vector3 smoothedPosition;
     private Quaternion smoothedRotation;
     private float speedFactor;
     private float lean;
+    private bool snapOnNextLateUpdate;
     private GUIStyle viewNameStyle;
 
     private CameraView CurrentView => views[currentViewIndex];
@@ -124,6 +137,11 @@ public sealed class CarFollowCamera : MonoBehaviour
 
     private void Start()
     {
+        if (!Application.isPlaying)
+        {
+            return;
+        }
+
         if (target == null)
         {
             target = FindPlayerCar();
@@ -183,10 +201,17 @@ public sealed class CarFollowCamera : MonoBehaviour
 
         currentViewIndex = Mathf.Clamp(startingView, 0, views.Length - 1);
         SnapToTarget();
+        // Se vuelve a colocar justo antes del primer fotograma por si otro script mueve el coche en su Start.
+        snapOnNextLateUpdate = true;
     }
 
     private void Update()
     {
+        if (!Application.isPlaying)
+        {
+            return;
+        }
+
         bool keyPressed = Keyboard.current != null && Keyboard.current[changeViewKey].wasPressedThisFrame;
         bool buttonPressed = Gamepad.current != null && Gamepad.current.buttonNorth.wasPressedThisFrame;
         if (keyPressed || buttonPressed)
@@ -199,8 +224,21 @@ public sealed class CarFollowCamera : MonoBehaviour
 
     private void LateUpdate()
     {
+        if (!Application.isPlaying)
+        {
+            PlaceInEditor();
+            return;
+        }
+
         if (target == null)
         {
+            return;
+        }
+
+        if (snapOnNextLateUpdate)
+        {
+            snapOnNextLateUpdate = false;
+            SnapToTarget();
             return;
         }
 
@@ -231,6 +269,33 @@ public sealed class CarFollowCamera : MonoBehaviour
         followCamera.fieldOfView = view.fieldOfView + extraFieldOfViewAtSpeed * speedFactor * view.speedEffectScale;
     }
 
+    // Fuera de Play: deja la cámara en la vista inicial detrás del coche, sin suavizado ni efectos.
+    private void PlaceInEditor()
+    {
+        if (target == null || views == null || views.Length == 0 || transform.IsChildOf(target.transform))
+        {
+            return;
+        }
+
+        currentViewIndex = Mathf.Clamp(startingView, 0, views.Length - 1);
+        localCarForward = GetInitialLocalForward();
+        heading = Flatten(CarForward, Vector3.forward);
+        speedFactor = 0f;
+
+        CameraView view = CurrentView;
+        GetDesiredPose(view, out Vector3 position, out Quaternion rotation);
+        // Solo se escribe si cambia, para no marcar la escena como modificada en cada repintado.
+        if ((transform.position - position).sqrMagnitude > 0.0001f || Quaternion.Angle(transform.rotation, rotation) > 0.01f)
+        {
+            transform.SetPositionAndRotation(position, rotation);
+        }
+
+        if (followCamera != null && !Mathf.Approximately(followCamera.fieldOfView, view.fieldOfView))
+        {
+            followCamera.fieldOfView = view.fieldOfView;
+        }
+    }
+
     public void NextView()
     {
         currentViewIndex = (currentViewIndex + 1) % views.Length;
@@ -246,10 +311,9 @@ public sealed class CarFollowCamera : MonoBehaviour
         }
 
         targetBody = target.GetComponent<Rigidbody>();
-        localCarForward = target.transform.InverseTransformDirection(target.WorldForward).normalized;
+        localCarForward = GetInitialLocalForward();
         localForwardFromMotion = false;
         heading = Flatten(CarForward, Vector3.forward);
-        headingFromVelocity = false;
         speedFactor = 0f;
         lean = 0f;
         SnapToView();
@@ -275,11 +339,32 @@ public sealed class CarFollowCamera : MonoBehaviour
 
     private Vector3 CarForward => target.transform.TransformDirection(localCarForward).normalized;
 
-    // Mide en el espacio del coche hacia dónde se mueve al conducir: así las cámaras montadas miran
-    // hacia delante aunque el eje declarado en el ArcadeCarController no coincida con el morro real.
+    // El morro del coche en su espacio local: el eje elegido en el Inspector o, en Auto, el del ArcadeCarController.
+    private Vector3 GetInitialLocalForward()
+    {
+        switch (carForwardAxis)
+        {
+            case ForwardAxis.PlusZ: return Vector3.forward;
+            case ForwardAxis.MinusZ: return Vector3.back;
+            case ForwardAxis.PlusX: return Vector3.right;
+            case ForwardAxis.MinusX: return Vector3.left;
+            default:
+                Vector3 local = target.transform.InverseTransformDirection(target.WorldForward);
+                local.y = 0f;
+                return local.sqrMagnitude > 0.0001f ? local.normalized : Vector3.forward;
+        }
+    }
+
+    private bool IsCarUpright => Vector3.Angle(target.transform.up, Vector3.up) <= maximumTiltForHeading;
+
+    // Solo en Auto: aprende en el espacio del coche hacia dónde avanza cuando conduce limpio
+    // (recto, sobre las ruedas y deprisa). Así un choque, un trompo o un vuelco no lo estropean.
     private void UpdateCarForward(float blend)
     {
-        if (!learnForwardFromMotion || targetBody == null || target.CurrentSpeedKph < learnForwardMinSpeedKph)
+        if (carForwardAxis != ForwardAxis.Auto || targetBody == null
+            || target.CurrentSpeedKph < learnForwardMinSpeedKph
+            || Vector3.Angle(target.transform.up, Vector3.up) > 15f
+            || Mathf.Abs(targetBody.angularVelocity.y) > 0.5f)
         {
             return;
         }
@@ -292,33 +377,54 @@ public sealed class CarFollowCamera : MonoBehaviour
         }
 
         Vector3 desired = localVelocity.normalized;
-        // Igual que con la cámara de TV: la primera vez se toma tal cual; después, marcha atrás no le da la vuelta.
-        if (localForwardFromMotion && Vector3.Dot(desired, localCarForward) < 0f)
+        if (localForwardFromMotion)
         {
-            desired = -desired;
+            // Marcha atrás no le da la vuelta, y un derrape fuerte no cuenta.
+            if (Vector3.Dot(desired, localCarForward) < 0f)
+            {
+                desired = -desired;
+            }
+
+            if (Vector3.Angle(desired, localCarForward) > 30f)
+            {
+                return;
+            }
+
+            localCarForward = Vector3.Slerp(localCarForward, desired, blend).normalized;
+            return;
         }
 
-        localCarForward = localForwardFromMotion ? Vector3.Slerp(localCarForward, desired, blend).normalized : desired;
+        localCarForward = desired;
         localForwardFromMotion = true;
+        if (!learnedForwardReported)
+        {
+            learnedForwardReported = true;
+            Debug.Log($"CarFollowCamera: el morro de '{target.name}' es su eje local {DescribeAxis(desired)}. "
+                + "Elige ese eje en 'Car Forward Axis' de la cámara para que salga bien colocada desde el principio.", this);
+        }
     }
 
+    private static string DescribeAxis(Vector3 local)
+    {
+        if (Mathf.Abs(local.x) > Mathf.Abs(local.z))
+        {
+            return local.x > 0f ? "+X (Plus X)" : "-X (Minus X)";
+        }
+
+        return local.z > 0f ? "+Z (Plus Z)" : "-Z (Minus Z)";
+    }
+
+    // La cámara de TV va siempre detrás del morro del coche, no de hacia dónde sale despedido,
+    // así que tras un choque o un trompo se recoloca sola. Volcado, se queda quieta hasta que vuelve a estar sobre las ruedas.
     private void UpdateHeading(float blend)
     {
-        Vector3 velocity = targetBody != null ? Vector3.ProjectOnPlane(targetBody.linearVelocity, Vector3.up) : Vector3.zero;
-        if (velocity.magnitude * 3.6f < velocityHeadingMinSpeedKph)
+        if (!IsCarUpright)
         {
             return;
         }
 
-        Vector3 desired = velocity.normalized;
-        // La primera vez que el coche se mueve se toma su dirección tal cual; después, al ir marcha atrás, la cámara no se da la vuelta.
-        if (headingFromVelocity && Vector3.Dot(desired, heading) < 0f)
-        {
-            desired = -desired;
-        }
-
-        heading = headingFromVelocity ? Vector3.Slerp(heading, desired, blend).normalized : desired;
-        headingFromVelocity = true;
+        Vector3 desired = Flatten(CarForward, heading);
+        heading = Vector3.Slerp(heading, desired, blend).normalized;
     }
 
     private void UpdateSpeedEffects(float deltaTime)
