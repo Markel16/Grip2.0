@@ -3,6 +3,8 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 
 [DisallowMultipleComponent]
+// Al hacer clic en el modelo o las ruedas en la vista Scene se selecciona el coche entero, no la pieza.
+[SelectionBase]
 public sealed class ArcadeCarController : MonoBehaviour
 {
     [System.Serializable]
@@ -79,6 +81,31 @@ public sealed class ArcadeCarController : MonoBehaviour
     [SerializeField] private bool reverseKeyBrakesWhenMoving = true;
     [SerializeField, Min(0f)] private float reverseEngageSpeedKph = 3f;
 
+    [Header("Derrape con freno de mano")]
+    [Tooltip("Segundos que tarda el freno de mano en apretarse del todo (antes era instantáneo).")]
+    [SerializeField, Min(0.01f)] private float handbrakeRampSeconds = 0.3f;
+    [Tooltip("A partir de esta velocidad el freno de mano empieza a hacer derrapar en vez de frenar en seco.")]
+    [SerializeField, Min(0f)] private float driftMinSpeedKph = 35f;
+    [Tooltip("A esta velocidad el derrape es completo.")]
+    [SerializeField, Min(1f)] private float driftFullSpeedKph = 90f;
+    [Tooltip("Agarre lateral que les queda a las ruedas traseras con el freno de mano a fondo y a velocidad. Menos = derrapa más.")]
+    [SerializeField, Range(0.05f, 1f)] private float handbrakeRearGrip = 0.35f;
+    [Tooltip("Parte de la fuerza de frenado del freno de mano que queda a alta velocidad (a baja velocidad frena entero).")]
+    [SerializeField, Range(0f, 1f)] private float handbrakeBrakeAtSpeed = 0.2f;
+    [Tooltip("Ayuda a girar el coche al derrapar con el freno de mano y la dirección (rad/s²).")]
+    [SerializeField, Min(0f)] private float driftYawAssist = 1.5f;
+
+    [Header("Derrape al acelerar de golpe")]
+    [SerializeField] private bool powerSlide = true;
+    [Tooltip("Agarre lateral trasero en el momento del acelerón. Menos = coletazo más grande.")]
+    [SerializeField, Range(0.05f, 1f)] private float powerSlideRearGrip = 0.6f;
+    [Tooltip("Cuánto dura el coletazo (segundos).")]
+    [SerializeField, Min(0.05f)] private float powerSlideSeconds = 0.6f;
+    [Tooltip("Giro del coletazo (rad/s²). Va hacia donde gira el volante; recto, a un lado u otro.")]
+    [SerializeField, Min(0f)] private float powerSlideYaw = 1.2f;
+    [SerializeField, Min(0f)] private float powerSlideMinSpeedKph = 10f;
+    [SerializeField, Min(0f)] private float powerSlideMaxSpeedKph = 120f;
+
     private readonly List<InputAction> actionsEnabledByThisController = new List<InputAction>();
     private float steeringInput;
     private float throttleInput;
@@ -87,6 +114,10 @@ public sealed class ArcadeCarController : MonoBehaviour
     private float handbrakeInput;
     private bool externalInputMode;
     private bool pitStopHeld;
+    private float smoothedHandbrake;
+    private float previousThrottle;
+    private float powerSlideTimer;
+    private float powerSlideDirection = 1f;
 
     public float FuelCapacityLiters => fuelCapacityLiters;
     public float FuelRemainingLiters => fuelRemainingLiters;
@@ -223,6 +254,8 @@ public sealed class ArcadeCarController : MonoBehaviour
             return;
         }
 
+        float rearGrip = UpdateDrift(out float handbrakeTorque);
+
         foreach (WheelSetup wheel in wheels)
         {
             WheelCollider wheelCollider = wheel != null && wheel.Tire != null ? wheel.Tire.Collider : null;
@@ -231,6 +264,8 @@ public sealed class ArcadeCarController : MonoBehaviour
                 continue;
             }
 
+            // Las ruedas que no giran son las traseras: son las que pierden agarre al derrapar.
+            wheel.Tire.SetSidewaysGripModifier(wheel.Steers ? 1f : rearGrip);
             wheelCollider.steerAngle = wheel.Steers ? steerAngle : 0f;
             wheelCollider.motorTorque = wheel.IsDriven ? motorTorque : 0f;
 
@@ -241,7 +276,7 @@ public sealed class ArcadeCarController : MonoBehaviour
             float appliedBrake = totalBrake * maximumBrakeTorque * wheelBrakeShare;
             if (wheel.UsesHandbrake)
             {
-                appliedBrake = Mathf.Max(appliedBrake, handbrakeInput * maximumHandbrakeTorque * (useBrakeBias ? 1f : wheel.BrakeMultiplier));
+                appliedBrake = Mathf.Max(appliedBrake, handbrakeTorque * (useBrakeBias ? 1f : wheel.BrakeMultiplier));
             }
 
             wheelCollider.brakeTorque = appliedBrake;
@@ -250,6 +285,59 @@ public sealed class ArcadeCarController : MonoBehaviour
         ApplyBrakeAssist(totalBrake, forwardSpeedKph);
         ApplyAerodynamicsAndAntiRoll();
         ApplySurfaceEffects();
+    }
+
+    // Freno de mano progresivo que a velocidad hace derrapar, y coletazo al acelerar de golpe.
+    // Devuelve el agarre lateral que les queda a las ruedas traseras (1 = normal).
+    private float UpdateDrift(out float handbrakeTorque)
+    {
+        float deltaTime = Time.fixedDeltaTime;
+        float speedKph = vehicleBody != null
+            ? Vector3.ProjectOnPlane(vehicleBody.linearVelocity, transform.up).magnitude * 3.6f
+            : 0f;
+        bool grounded = AnyWheelGrounded();
+
+        // Freno de mano: se aprieta poco a poco. Despacio frena entero; deprisa frena poco y suelta la trasera.
+        smoothedHandbrake = Mathf.MoveTowards(smoothedHandbrake, handbrakeInput, deltaTime / handbrakeRampSeconds);
+        float driftFactor = Mathf.InverseLerp(driftMinSpeedKph, Mathf.Max(driftMinSpeedKph + 1f, driftFullSpeedKph), speedKph);
+        handbrakeTorque = smoothedHandbrake * maximumHandbrakeTorque * Mathf.Lerp(1f, handbrakeBrakeAtSpeed, driftFactor);
+        float drift = smoothedHandbrake * driftFactor;
+        float rearGrip = Mathf.Lerp(1f, handbrakeRearGrip, drift);
+
+        if (vehicleBody != null && grounded && drift > 0f)
+        {
+            vehicleBody.AddTorque(transform.up * (steeringInput * drift * driftYawAssist), ForceMode.Acceleration);
+        }
+
+        // Acelerón: pisar el acelerador de golpe hace que la trasera se vaya un poco, como un F1 al salir de una curva.
+        // Solo para el jugador; la IA conduce sin coletazos.
+        if (powerSlide && !externalInputMode && !pitStopHeld)
+        {
+            float throttleRate = (throttleInput - previousThrottle) / deltaTime;
+            bool kick = throttleRate > 3f && previousThrottle < 0.5f && throttleInput > 0.8f;
+            if (kick && grounded && speedKph >= powerSlideMinSpeedKph && speedKph <= powerSlideMaxSpeedKph)
+            {
+                powerSlideTimer = powerSlideSeconds;
+                powerSlideDirection = Mathf.Abs(steeringInput) > 0.1f
+                    ? Mathf.Sign(steeringInput)
+                    : (Random.value < 0.5f ? -1f : 1f);
+            }
+        }
+
+        previousThrottle = throttleInput;
+
+        if (powerSlideTimer > 0f)
+        {
+            powerSlideTimer = Mathf.Max(0f, powerSlideTimer - deltaTime);
+            float slide = (powerSlideTimer / powerSlideSeconds) * throttleInput;
+            rearGrip = Mathf.Min(rearGrip, Mathf.Lerp(1f, powerSlideRearGrip, slide));
+            if (vehicleBody != null && grounded)
+            {
+                vehicleBody.AddTorque(transform.up * (powerSlideDirection * slide * powerSlideYaw), ForceMode.Acceleration);
+            }
+        }
+
+        return rearGrip;
     }
 
     // Los neumáticos solos no pasan de ~1 g; un F1 frena a 4–5 g gracias a los frenos de carbono y la carga aerodinámica.

@@ -100,7 +100,8 @@ public static class CarModelMenu
 
         Undo.CollapseUndoOperations(undoGroup);
         EditorSceneManager.MarkSceneDirty(car.gameObject.scene);
-        Selection.activeGameObject = model;
+        // Se deja seleccionado el coche: si se arrastra, se mueve entero (física, cámara y modelo).
+        Selection.activeGameObject = car.gameObject;
 
         if (body != null && Mathf.Abs(Vector3.Dot(car.transform.InverseTransformDirection(carForward), Vector3.right)) < 0.5f
             && body.size.x > body.size.z * 1.3f)
@@ -111,6 +112,128 @@ public static class CarModelMenu
         Debug.Log($"Modelo '{modelAsset.name}' puesto en '{car.name}' (morro según {forwardSource}). "
             + $"{synced} ruedas sincronizadas, {hidden} piezas antiguas ocultas. "
             + "Si mira hacia atrás usa Grip > Girar modelo de coche 180°. Ctrl+Z lo deshace todo.", model);
+    }
+
+    // Coloca cada WheelCollider en la rueda del modelo que tiene más cerca, con su radio, y ajusta la caja de colisión
+    // a la carrocería. No cambia rotaciones ni qué ruedas giran, traccionan o frenan.
+    [MenuItem("Grip/Ajustar WheelColliders al modelo")]
+    private static void FitWheelCollidersToModel()
+    {
+        ArcadeCarController car = GetTargetCar();
+        Transform model = car != null ? car.transform.Find(ModelName) : null;
+        VisualWheelSync[] modelWheels = model != null ? model.GetComponentsInChildren<VisualWheelSync>(true) : new VisualWheelSync[0];
+        if (car == null || model == null || modelWheels.Length == 0)
+        {
+            EditorUtility.DisplayDialog("Ajustar WheelColliders", "Primero pon el modelo con Grip > Poner modelo de coche.", "OK");
+            return;
+        }
+
+        List<WheelCollider> colliders = new List<WheelCollider>();
+        foreach (WheelCollider wheelCollider in car.GetComponentsInChildren<WheelCollider>(true))
+        {
+            if (!wheelCollider.transform.IsChildOf(model))
+            {
+                colliders.Add(wheelCollider);
+            }
+        }
+
+        // Emparejar por cercanía (en planta): cada WheelCollider con la rueda del modelo más próxima.
+        List<(float distance, WheelCollider collider, VisualWheelSync wheel)> pairs = new List<(float, WheelCollider, VisualWheelSync)>();
+        foreach (WheelCollider wheelCollider in colliders)
+        {
+            Vector3 colliderLocal = car.transform.InverseTransformPoint(wheelCollider.transform.position);
+            foreach (VisualWheelSync wheel in modelWheels)
+            {
+                Vector3 wheelLocal = car.transform.InverseTransformPoint(RendererBounds(wheel.transform).center);
+                float distance = new Vector2(colliderLocal.x - wheelLocal.x, colliderLocal.z - wheelLocal.z).magnitude;
+                pairs.Add((distance, wheelCollider, wheel));
+            }
+        }
+
+        pairs.Sort((a, b) => a.distance.CompareTo(b.distance));
+
+        Undo.IncrementCurrentGroup();
+        int undoGroup = Undo.GetCurrentGroup();
+        Undo.SetCurrentGroupName("Ajustar WheelColliders al modelo");
+
+        HashSet<WheelCollider> usedColliders = new HashSet<WheelCollider>();
+        HashSet<VisualWheelSync> usedWheels = new HashSet<VisualWheelSync>();
+        List<string> report = new List<string>();
+        float groundSum = 0f;
+        foreach ((float distance, WheelCollider wheelCollider, VisualWheelSync wheel) in pairs)
+        {
+            if (usedColliders.Contains(wheelCollider) || usedWheels.Contains(wheel))
+            {
+                continue;
+            }
+
+            usedColliders.Add(wheelCollider);
+            usedWheels.Add(wheel);
+
+            Bounds wheelBounds = RendererBounds(wheel.transform);
+            float radius = wheelBounds.extents.y;
+            // El WheelCollider es el punto de anclaje de la suspensión: la rueda cuelga por debajo en reposo.
+            float hang = wheelCollider.suspensionDistance * (1f - wheelCollider.suspensionSpring.targetPosition);
+
+            Undo.RecordObject(wheelCollider.transform, "Ajustar WheelColliders al modelo");
+            Undo.RecordObject(wheelCollider, "Ajustar WheelColliders al modelo");
+            wheelCollider.transform.position = wheelBounds.center + car.transform.up * hang;
+            wheelCollider.center = Vector3.zero;
+            wheelCollider.radius = radius;
+
+            Undo.RecordObject(wheel, "Ajustar WheelColliders al modelo");
+            wheel.SetWheelCollider(wheelCollider);
+
+            groundSum += car.transform.InverseTransformPoint(wheelBounds.center).y - radius;
+            report.Add($"{wheelCollider.name} → {wheel.name.Replace("Pivote_", "")} (movida {distance:F2} m, radio {radius:F2} m)");
+        }
+
+        // Caja de colisión ajustada a la carrocería, sin bajar de donde apoyan las ruedas.
+        BoxCollider body = car.GetComponent<BoxCollider>();
+        if (body != null && usedWheels.Count > 0 && TryGetLocalBodyBounds(car.transform, model, out Vector3 min, out Vector3 max))
+        {
+            float groundLocalY = groundSum / usedWheels.Count;
+            min.y = Mathf.Max(min.y, groundLocalY + 0.08f);
+            if (max.y - min.y > 0.05f)
+            {
+                Undo.RecordObject(body, "Ajustar WheelColliders al modelo");
+                body.center = (min + max) * 0.5f;
+                body.size = max - min;
+                report.Add($"Caja de colisión: tamaño {body.size}, centro {body.center}");
+            }
+        }
+
+        Undo.CollapseUndoOperations(undoGroup);
+        EditorSceneManager.MarkSceneDirty(car.gameObject.scene);
+        Debug.Log($"WheelColliders ajustadas al modelo de '{car.name}' (Ctrl+Z lo deshace):\n" + string.Join("\n", report), car);
+    }
+
+    // Caja de la carrocería (todo el modelo menos las ruedas) en el espacio del coche, a partir de las mallas.
+    private static bool TryGetLocalBodyBounds(Transform car, Transform model, out Vector3 min, out Vector3 max)
+    {
+        min = Vector3.one * float.MaxValue;
+        max = Vector3.one * float.MinValue;
+        bool any = false;
+        foreach (MeshFilter filter in model.GetComponentsInChildren<MeshFilter>(true))
+        {
+            if (filter.sharedMesh == null || filter.GetComponentInParent<VisualWheelSync>() != null)
+            {
+                continue;
+            }
+
+            Bounds meshBounds = filter.sharedMesh.bounds;
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 corner = meshBounds.center + Vector3.Scale(meshBounds.extents,
+                    new Vector3((i & 1) == 0 ? -1f : 1f, (i & 2) == 0 ? -1f : 1f, (i & 4) == 0 ? -1f : 1f));
+                Vector3 local = car.InverseTransformPoint(filter.transform.TransformPoint(corner));
+                min = Vector3.Min(min, local);
+                max = Vector3.Max(max, local);
+                any = true;
+            }
+        }
+
+        return any;
     }
 
     [MenuItem("Grip/Girar modelo de coche 180°")]

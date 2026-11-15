@@ -23,8 +23,22 @@ public sealed class WheelTireWear : MonoBehaviour
     private WheelFrictionCurve originalForwardFriction;
     private WheelFrictionCurve originalSidewaysFriction;
     private bool originalFrictionCaptured;
+    // Lo pone ArcadeCarController para los derrapes (freno de mano, acelerón). 1 = agarre normal.
+    private float sidewaysGripModifier = 1f;
 
     public float WearPercent => wearPercent;
+
+    public void SetSidewaysGripModifier(float modifier)
+    {
+        modifier = Mathf.Clamp(modifier, 0.05f, 1f);
+        if (Mathf.Approximately(modifier, sidewaysGripModifier))
+        {
+            return;
+        }
+
+        sidewaysGripModifier = modifier;
+        UpdateGrip();
+    }
     public float GripMultiplier => currentGripMultiplier;
     public WheelCollider Collider => wheelCollider;
     public WheelSurface CurrentSurface => currentSurface;
@@ -116,7 +130,7 @@ public sealed class WheelTireWear : MonoBehaviour
         wheelCollider.forwardFriction = forwardFriction;
 
         WheelFrictionCurve sidewaysFriction = originalSidewaysFriction;
-        sidewaysFriction.stiffness = originalSidewaysFriction.stiffness * currentGripMultiplier;
+        sidewaysFriction.stiffness = originalSidewaysFriction.stiffness * currentGripMultiplier * sidewaysGripModifier;
         wheelCollider.sidewaysFriction = sidewaysFriction;
     }
 }
