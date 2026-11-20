@@ -23,6 +23,13 @@ public sealed class VisualWheelSync : MonoBehaviour
 
     public WheelCollider WheelCollider => wheelCollider;
 
+    // Morro del modelo en coordenadas del mundo (la cámara lo usa para colocarse detrás).
+    public bool TryGetModelForward(out Vector3 worldForward)
+    {
+        worldForward = modelRoot != null ? modelRoot.TransformDirection(modelLocalForward) : Vector3.zero;
+        return worldForward.sqrMagnitude > 0.0001f;
+    }
+
     // Altura (a lo largo de 'up') del punto donde la WheelCollider toca el suelo.
     public bool TryGetContactHeight(Vector3 up, out float height)
     {

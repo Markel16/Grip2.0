@@ -312,7 +312,9 @@ public sealed class CarFollowCamera : MonoBehaviour
 
         targetBody = target.GetComponent<Rigidbody>();
         localCarForward = GetInitialLocalForward();
-        localForwardFromMotion = false;
+        // Con el morro del modelo ya se sabe dónde está delante: al conducir solo se afina, no se vuelve a decidir.
+        localForwardFromMotion = carForwardAxis == ForwardAxis.Auto && target.GetComponentInChildren<VisualWheelSync>() != null;
+        learnedForwardReported = localForwardFromMotion;
         heading = Flatten(CarForward, Vector3.forward);
         speedFactor = 0f;
         lean = 0f;
@@ -349,6 +351,18 @@ public sealed class CarFollowCamera : MonoBehaviour
             case ForwardAxis.PlusX: return Vector3.right;
             case ForwardAxis.MinusX: return Vector3.left;
             default:
+                // Si el coche lleva un modelo puesto con la herramienta, su morro es el bueno.
+                VisualWheelSync modelWheel = target.GetComponentInChildren<VisualWheelSync>();
+                if (modelWheel != null && modelWheel.TryGetModelForward(out Vector3 modelForward))
+                {
+                    Vector3 modelLocal = target.transform.InverseTransformDirection(modelForward);
+                    modelLocal.y = 0f;
+                    if (modelLocal.sqrMagnitude > 0.0001f)
+                    {
+                        return modelLocal.normalized;
+                    }
+                }
+
                 Vector3 local = target.transform.InverseTransformDirection(target.WorldForward);
                 local.y = 0f;
                 return local.sqrMagnitude > 0.0001f ? local.normalized : Vector3.forward;

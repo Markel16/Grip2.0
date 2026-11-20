@@ -122,6 +122,15 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             return;
         }
 
+        // Esperando al semáforo: quieto, y sin contar como atascado (si no, daría marcha atrás al salir).
+        if (carController != null && carController.IsRaceStartHeld)
+        {
+            carController.SetExternalDriveInput(0f, 0f, 1f, 1f);
+            stuckTimer = 0f;
+            lastThrottle = 0f;
+            return;
+        }
+
         if (carController == null || UpdateRecovery())
         {
             return;

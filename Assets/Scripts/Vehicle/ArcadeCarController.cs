@@ -114,6 +114,7 @@ public sealed class ArcadeCarController : MonoBehaviour
     private float handbrakeInput;
     private bool externalInputMode;
     private bool pitStopHeld;
+    private bool raceStartHeld;
     private float smoothedHandbrake;
     private float previousThrottle;
     private float powerSlideTimer;
@@ -205,7 +206,7 @@ public sealed class ArcadeCarController : MonoBehaviour
 
     private void FixedUpdate()
     {
-        if (pitStopHeld)
+        if (pitStopHeld || raceStartHeld)
         {
             steeringInput = 0f;
             throttleInput = 0f;
@@ -576,6 +577,14 @@ public sealed class ArcadeCarController : MonoBehaviour
         reverseInput = 0f;
         brakeInput = 1f;
         handbrakeInput = 1f;
+    }
+
+    // Mientras el semáforo de salida está encendido el coche no se mueve.
+    public bool IsRaceStartHeld => raceStartHeld;
+
+    public void SetRaceStartHold(bool held)
+    {
+        raceStartHeld = held;
     }
 
     public void SetExternalInputMode(bool enabled)

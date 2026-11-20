@@ -13,6 +13,11 @@ public sealed class RaceHudController : MonoBehaviour
     [SerializeField] private WheelTireWear rearRightTire;
     [SerializeField, Min(1)] private int totalLaps = 3;
     [SerializeField, Min(0f)] private float minimumLapTimeSeconds = 2f;
+    [Tooltip("Empieza la carrera con el semáforo de salida estilo F1 (se crea solo). El tiempo de vuelta no corre hasta que se apagan las luces.")]
+    [SerializeField] private bool useStartLights = true;
+    [Tooltip("Oculta el HUD de carrera mientras está el semáforo y lo muestra con un fundido al apagarse las luces.")]
+    [SerializeField] private bool hideHudDuringStartLights = true;
+    [SerializeField, Min(0f)] private float hudFadeInSeconds = 0.5f;
 
     [Header("HUD References")]
     [SerializeField] private TMP_Text lapsText;
@@ -40,6 +45,9 @@ public sealed class RaceHudController : MonoBehaviour
     private int competitorCount;
     private float currentLapTime;
     private bool raceFinished;
+    private bool raceStarted;
+    private CanvasGroup hudGroup;
+    private float hudFadeTimer;
 
     public int CurrentLap => currentLap;
     public int TotalLaps => totalLaps;
@@ -100,9 +108,68 @@ public sealed class RaceHudController : MonoBehaviour
         speedText.text = $"{speed}<size=50%> km/h</size>";
     }
 
+    private void Start()
+    {
+        if (!useStartLights)
+        {
+            raceStarted = true;
+            return;
+        }
+
+        if (FindAnyObjectByType<RaceStartLights>() == null)
+        {
+            gameObject.AddComponent<RaceStartLights>();
+        }
+
+        if (hideHudDuringStartLights)
+        {
+            hudGroup = GetHudGroup();
+            if (hudGroup != null)
+            {
+                hudGroup.alpha = 0f;
+            }
+        }
+    }
+
+    // Lo llama el semáforo cuando se apagan las luces.
+    public void StartRace()
+    {
+        raceStarted = true;
+        currentLapTime = 0f;
+        hudFadeTimer = 0f;
+    }
+
+    // Un CanvasGroup en el Canvas del HUD permite ocultarlo entero (también el velocímetro) sin desactivar nada.
+    private CanvasGroup GetHudGroup()
+    {
+        TMP_Text reference = lapsText != null ? lapsText : fuelText != null ? fuelText : speedText;
+        Canvas canvas = reference != null ? reference.canvas : GetComponentInParent<Canvas>();
+        if (canvas == null)
+        {
+            return null;
+        }
+
+        Canvas root = canvas.rootCanvas;
+        CanvasGroup group = root.GetComponent<CanvasGroup>();
+        return group != null ? group : root.gameObject.AddComponent<CanvasGroup>();
+    }
+
+    private void UpdateHudFade()
+    {
+        if (hudGroup == null || !raceStarted || hudGroup.alpha >= 1f)
+        {
+            return;
+        }
+
+        hudFadeTimer += Time.deltaTime;
+        hudGroup.alpha = hudFadeInSeconds > 0f ? Mathf.Clamp01(hudFadeTimer / hudFadeInSeconds) : 1f;
+    }
+
     private void Update()
     {
-        if (!raceFinished)
+        UpdateHudFade();
+
+        if (raceStarted && !raceFinished)
         {
             currentLapTime += Time.deltaTime;
         }
