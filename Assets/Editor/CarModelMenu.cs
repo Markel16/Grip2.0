@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.SceneManagement;
+using UnityEditorInternal;
 using UnityEngine;
 
 // Pone un modelo de coche (por defecto raceCarGreen de Kenney) sobre el coche ya montado.
@@ -234,6 +235,213 @@ public static class CarModelMenu
         }
 
         return any;
+    }
+
+    // Sustituye el coche de la IA por una copia exacta del coche del jugador (modelo, ruedas, física y ajustes),
+    // con la misma IA que tenía el antiguo. El antiguo se queda desactivado como copia de seguridad. Ctrl+Z lo deshace.
+    [MenuItem("Grip/Crear coche de la IA igual que el del jugador")]
+    private static void CreateAICarFromPlayer()
+    {
+        ArcadeCarController player = null;
+        foreach (ArcadeCarController car in Object.FindObjectsByType<ArcadeCarController>())
+        {
+            if (car.GetComponent<ArcadeWaypointAI>() == null)
+            {
+                player = car;
+                break;
+            }
+        }
+
+        ArcadeWaypointAI oldAI = Selection.activeGameObject != null ? Selection.activeGameObject.GetComponentInParent<ArcadeWaypointAI>(true) : null;
+        if (oldAI == null)
+        {
+            // Incluye los desactivados: el coche de la IA puede estar apagado en la escena.
+            ArcadeWaypointAI[] allAI = Object.FindObjectsByType<ArcadeWaypointAI>(FindObjectsInactive.Include);
+            oldAI = allAI.Length > 0 ? allAI[0] : null;
+        }
+
+        if (player == null || oldAI == null)
+        {
+            EditorUtility.DisplayDialog("Coche de la IA", "Hace falta el coche del jugador y un coche con ArcadeWaypointAI en la escena.", "OK");
+            return;
+        }
+
+        GameObject oldCar = oldAI.gameObject;
+        Undo.IncrementCurrentGroup();
+        int undoGroup = Undo.GetCurrentGroup();
+        Undo.SetCurrentGroupName("Crear coche de la IA igual que el del jugador");
+
+        // 1. Copia del coche del jugador en el sitio del coche antiguo, a la misma altura sobre el suelo que el del jugador.
+        Vector3 position = oldCar.transform.position;
+        if (TryGetGroundBelow(player.transform.position, out float playerGround) && TryGetGroundBelow(position, out float spotGround))
+        {
+            position.y = spotGround + (player.transform.position.y - playerGround) + 0.05f;
+        }
+
+        GameObject newCar = Object.Instantiate(player.gameObject, position, oldCar.transform.rotation, oldCar.transform.parent);
+        Undo.RegisterCreatedObjectUndo(newCar, "Crear coche de la IA");
+        newCar.name = UniqueName("CocheIA");
+        newCar.transform.SetSiblingIndex(oldCar.transform.GetSiblingIndex() + 1);
+        newCar.SetActive(true);
+        ArcadeCarController newController = newCar.GetComponent<ArcadeCarController>();
+
+        // 2. La IA no usa los mandos: se desconectan para que no interfiera con los del jugador.
+        SerializedObject controllerData = new SerializedObject(newController);
+        foreach (string inputField in new[] { "moveAction", "brakeAction", "handbrakeAction" })
+        {
+            SerializedProperty input = controllerData.FindProperty(inputField);
+            if (input != null)
+            {
+                input.objectReferenceValue = null;
+            }
+        }
+
+        controllerData.ApplyModifiedProperties();
+
+        // 3. La misma IA que tenía el coche antiguo (con todos sus ajustes), apuntando al coche nuevo.
+        ComponentUtility.CopyComponent(oldAI);
+        ComponentUtility.PasteComponentAsNew(newCar);
+        ArcadeWaypointAI newAI = newCar.GetComponent<ArcadeWaypointAI>();
+        SerializedObject aiData = new SerializedObject(newAI);
+        aiData.FindProperty("carController").objectReferenceValue = newController;
+
+        // 4. Que la IA conduzca con las medidas de este coche: distancia entre ejes y giro máximo de las ruedas.
+        if (TryGetWheelbase(newController, out float wheelbase))
+        {
+            aiData.FindProperty("wheelbase").floatValue = wheelbase;
+        }
+
+        SerializedProperty steerAngle = controllerData.FindProperty("maximumSteerAngle");
+        if (steerAngle != null)
+        {
+            aiData.FindProperty("wheelSteerAngle").floatValue = steerAngle.floatValue;
+        }
+
+        aiData.ApplyModifiedProperties();
+
+        // 4b. Reparto de peso más equilibrado (62 % delante). Con las ruedas del coche del jugador, el centro de masas queda
+        // casi encima del eje delantero: las traseras apenas pisan, se bloquean al frenar y el coche trompea al girar fuerte.
+        // Una persona lo corrige con el volante; la IA no. No se pasa del 62 % porque las ruedas que empujan son las
+        // delanteras: con menos peso encima no podrían subir las rampas más empinadas desde parado.
+        // Además, más freno delante y ABS. Solo en el coche de la IA: el del jugador no cambia.
+        string balanceReport = "";
+        if (TryGetAxles(newController, out float frontAxle, out float rearAxle))
+        {
+            Vector3 localForward = newCar.transform.InverseTransformDirection(newController.WorldForward).normalized;
+            BoxCollider body = newCar.GetComponent<BoxCollider>();
+            float automaticCenter = body != null ? Vector3.Dot(body.center, localForward) : 0f;
+            float balancedCenter = rearAxle + 0.62f * (frontAxle - rearAxle);
+            SerializedProperty centerOffset = controllerData.FindProperty("centerOfMassOffset");
+            Vector3 offset = centerOffset.vector3Value;
+            offset += localForward * (balancedCenter - automaticCenter - Vector3.Dot(offset, localForward));
+            centerOffset.vector3Value = offset;
+            controllerData.FindProperty("frontBrakeBias").floatValue = 0.75f;
+            controllerData.FindProperty("antiLockBrakes").boolValue = true;
+            controllerData.FindProperty("stabilityAssist").floatValue = 1f;
+            controllerData.ApplyModifiedProperties();
+            balanceReport = $", centro de masas a {balancedCenter:F2} m (62 % delante), freno 75 % delante, ABS y control de estabilidad";
+        }
+
+        // 5. El coche antiguo se queda desactivado (no se borra) por si se quiere volver atrás.
+        Undo.RecordObject(oldCar, "Crear coche de la IA");
+        oldCar.SetActive(false);
+        if (!oldCar.name.EndsWith("(antiguo)"))
+        {
+            oldCar.name += " (antiguo)";
+        }
+
+        Undo.CollapseUndoOperations(undoGroup);
+        EditorSceneManager.MarkSceneDirty(newCar.scene);
+        Selection.activeGameObject = newCar;
+        Debug.Log($"'{newCar.name}' creado como copia de '{player.name}' con la IA de '{oldCar.name}' "
+            + $"(distancia entre ejes {wheelbase:F2} m{balanceReport}). '{oldCar.name}' queda desactivado; bórralo cuando el nuevo te convenza. Ctrl+Z lo deshace todo.", newCar);
+    }
+
+    // Distancia entre el eje de las ruedas que giran y el de las que no, medida a lo largo del morro.
+    private static bool TryGetWheelbase(ArcadeCarController car, out float wheelbase)
+    {
+        wheelbase = 0f;
+        if (!TryGetAxles(car, out float frontAxle, out float rearAxle))
+        {
+            return false;
+        }
+
+        wheelbase = Mathf.Max(0.5f, Mathf.Abs(frontAxle - rearAxle));
+        return true;
+    }
+
+    // Posición de cada eje a lo largo del morro, respecto al centro del coche (positivo = por delante).
+    private static bool TryGetAxles(ArcadeCarController car, out float frontAxle, out float rearAxle)
+    {
+        frontAxle = 0f;
+        rearAxle = 0f;
+        Vector3 forward = car.WorldForward;
+        float frontSum = 0f;
+        float rearSum = 0f;
+        int frontCount = 0;
+        int rearCount = 0;
+        SerializedProperty wheels = new SerializedObject(car).FindProperty("wheels");
+        for (int i = 0; wheels != null && i < wheels.arraySize; i++)
+        {
+            SerializedProperty wheel = wheels.GetArrayElementAtIndex(i);
+            WheelTireWear tire = wheel.FindPropertyRelative("tire").objectReferenceValue as WheelTireWear;
+            WheelCollider wheelCollider = tire != null ? tire.Collider : null;
+            if (wheelCollider == null)
+            {
+                continue;
+            }
+
+            float along = Vector3.Dot(wheelCollider.transform.position - car.transform.position, forward);
+            if (wheel.FindPropertyRelative("steers").boolValue)
+            {
+                frontSum += along;
+                frontCount++;
+            }
+            else
+            {
+                rearSum += along;
+                rearCount++;
+            }
+        }
+
+        if (frontCount == 0 || rearCount == 0)
+        {
+            return false;
+        }
+
+        frontAxle = frontSum / frontCount;
+        rearAxle = rearSum / rearCount;
+        return true;
+    }
+
+    private static bool TryGetGroundBelow(Vector3 position, out float groundY)
+    {
+        Physics.SyncTransforms();
+        groundY = 0f;
+        float nearest = float.MaxValue;
+        foreach (RaycastHit hit in Physics.RaycastAll(position + Vector3.up * 2f, Vector3.down, 12f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+        {
+            // Los coches (tienen Rigidbody) no cuentan como suelo.
+            if (hit.collider.attachedRigidbody == null && hit.distance < nearest)
+            {
+                nearest = hit.distance;
+                groundY = hit.point.y;
+            }
+        }
+
+        return nearest < float.MaxValue;
+    }
+
+    private static string UniqueName(string baseName)
+    {
+        string candidate = baseName;
+        int suffix = 2;
+        while (GameObject.Find(candidate) != null)
+        {
+            candidate = $"{baseName} {suffix++}";
+        }
+
+        return candidate;
     }
 
     [MenuItem("Grip/Girar modelo de coche 180°")]

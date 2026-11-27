@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 [DisallowMultipleComponent]
@@ -5,7 +6,8 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
 {
     [Header("Route")]
     [SerializeField] private ArcadeCarController carController;
-    [Tooltip("Trazada generada con Grip > Generar trazada de la IA. Si está vacía se busca sola en la escena; si no hay ninguna se usan los waypoints.")]
+    [Tooltip("Solo si no hay trazadas con spline (Trazada IA (Spline)) en la escena: trazada generada con Grip > Generar trazada de la IA. "
+        + "Si está vacía se busca sola; si no hay ninguna se usan los waypoints.")]
     [SerializeField] private RacingLine racingLine;
     [SerializeField] private Transform[] waypoints = System.Array.Empty<Transform>();
     [SerializeField] private int startingWaypointIndex;
@@ -35,6 +37,20 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     [SerializeField, Min(1f)] private float wheelSteerAngle = 30f;
     [SerializeField, Min(1f)] private float offTrackRecoverDistance = 15f;
 
+    [Header("Varias trazadas (splines)")]
+    [Tooltip("Trazada con la que sale este coche: -1 = al azar según el peso de cada una; 0 = la fiable; 1, 2... = las demás por orden alfabético.")]
+    [SerializeField] private int startingLineChoice = -1;
+    [Tooltip("Cada cuántos segundos (al azar entre X e Y) se plantea cambiar de trazada. Solo cambia en tramos rápidos, nunca a mitad de curva.")]
+    [SerializeField] private Vector2 lineChangeIntervalSeconds = new Vector2(12f, 30f);
+    [Tooltip("Segundos que tarda en pasar de una trazada a otra.")]
+    [SerializeField, Min(0.1f)] private float lineChangeSeconds = 2.5f;
+    [Tooltip("Después de salirse o atascarse, segundos que va por la trazada fiable antes de volver a variar.")]
+    [SerializeField, Min(0f)] private float reliableLineAfterTroubleSeconds = 8f;
+    [Tooltip("Cada piloto va un poco desplazado a un lado de su trazada (metros, al azar), para que dos coches en la misma no vayan calcados.")]
+    [SerializeField, Min(0f)] private float driverLineBias = 0.4f;
+    [Tooltip("Variación lenta del ritmo durante la carrera (0,02 = ±2 %), como un piloto que no hace dos vueltas iguales.")]
+    [SerializeField, Range(0f, 0.1f)] private float paceVariation = 0.02f;
+
     [Header("Traffic")]
     [SerializeField, Min(1f)] private float carDetectionDistance = 18f;
     [SerializeField, Min(0f)] private float overtakeOffset = 2.5f;
@@ -43,6 +59,10 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     [Header("Recovery")]
     [SerializeField, Min(0.1f)] private float stuckSeconds = 1.5f;
     [SerializeField, Min(0.1f)] private float reverseSeconds = 1.2f;
+    [Tooltip("Si se sale muy lejos del circuito (o se cae) durante este tiempo, reaparece sobre la trazada fiable, como en los juegos de carreras.")]
+    [SerializeField, Min(0.5f)] private float respawnAfterSeconds = 3f;
+    [Tooltip("Distancia a la trazada a partir de la cual se considera fuera del circuito para reaparecer (metros).")]
+    [SerializeField, Min(5f)] private float respawnDistance = 20f;
 
     private int targetWaypointIndex;
     private float effectiveDifficulty;
@@ -60,6 +80,24 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     private float stuckTimer;
     private float reverseTimer;
     private float reverseSteering;
+    private RacingLine[] availableLines = System.Array.Empty<RacingLine>();
+    private float[] lineWeights = System.Array.Empty<float>();
+    private RacingLine reliableLine;
+    private RacingLine previousLine;
+    private int previousLineIndex;
+    private float lineBlend = 1f;
+    private float nextLineChangeTime;
+    private float reliableUntilTime;
+    private float personalBias;
+    private float paceSeed;
+    private int consecutiveStucks;
+    private float lastStuckTime = -100f;
+    private Vector3 lastStuckPosition;
+    private float blockedTimer;
+    private float lostTimer;
+
+    public int RespawnCount { get; private set; }
+    private static bool warnedNoReliableLine;
 
     public float EffectiveDifficulty => effectiveDifficulty;
     public int TargetWaypointIndex => UsesRacingLine ? lineIndex : targetWaypointIndex;
@@ -80,29 +118,19 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             return;
         }
 
-        if (racingLine == null)
-        {
-            racingLine = FindAnyObjectByType<RacingLine>();
-        }
-
-        if (!UsesRacingLine && (waypoints == null || waypoints.Length == 0))
-        {
-            Debug.LogWarning("Genera la trazada (Grip > Generar trazada de la IA) o asigna waypoints antes de activar esta IA.", this);
-            carController.SetExternalInputMode(true);
-            enabled = false;
-            return;
-        }
-
         effectiveDifficulty = Mathf.Clamp01(
             baseDifficulty + Random.Range(-randomDifficultyVariation, randomDifficultyVariation));
         steeringNoiseOffset = Random.Range(0f, 100f);
+        personalBias = Random.Range(-driverLineBias, driverLineBias);
+        paceSeed = Random.Range(0f, 100f);
         targetWaypointIndex = Mathf.Clamp(startingWaypointIndex, 0, Mathf.Max(0, waypoints.Length - 1));
         carController.SetExternalInputMode(true);
     }
 
+    // Las trazadas se buscan en Start porque las de spline se construyen en su Awake.
     private void Start()
     {
-        System.Collections.Generic.List<ArcadeCarController> cars = new System.Collections.Generic.List<ArcadeCarController>();
+        List<ArcadeCarController> cars = new List<ArcadeCarController>();
         foreach (ArcadeCarController car in FindObjectsByType<ArcadeCarController>())
         {
             if (car != carController)
@@ -112,6 +140,106 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         }
 
         otherCars = cars.ToArray();
+        CollectRacingLines();
+
+        if (!UsesRacingLine && (waypoints == null || waypoints.Length == 0))
+        {
+            Debug.LogWarning("Dibuja una trazada con un spline (componente Trazada IA (Spline)), genera la trazada "
+                + "(Grip > Generar trazada de la IA) o asigna waypoints antes de activar esta IA.", this);
+            enabled = false;
+            return;
+        }
+
+        ScheduleNextLineChange();
+    }
+
+    // Con trazadas de spline: la fiable primero y el resto por nombre. Sin ellas, la trazada de antes (una sola).
+    private void CollectRacingLines()
+    {
+        List<SplineRacingLine> splineLines = new List<SplineRacingLine>();
+        foreach (SplineRacingLine splineLine in FindObjectsByType<SplineRacingLine>())
+        {
+            if (splineLine.isActiveAndEnabled && splineLine.Line != null && splineLine.Line.Count >= 3)
+            {
+                splineLines.Add(splineLine);
+            }
+        }
+
+        if (splineLines.Count == 0)
+        {
+            if (racingLine == null)
+            {
+                racingLine = FindAnyObjectByType<RacingLine>();
+            }
+
+            availableLines = UsesRacingLine ? new[] { racingLine } : System.Array.Empty<RacingLine>();
+            lineWeights = new float[availableLines.Length];
+            for (int i = 0; i < lineWeights.Length; i++)
+            {
+                lineWeights[i] = 1f;
+            }
+
+            reliableLine = UsesRacingLine ? racingLine : null;
+            return;
+        }
+
+        splineLines.Sort((a, b) => a.IsReliable != b.IsReliable
+            ? (a.IsReliable ? -1 : 1)
+            : string.CompareOrdinal(a.name, b.name));
+
+        availableLines = new RacingLine[splineLines.Count];
+        lineWeights = new float[splineLines.Count];
+        for (int i = 0; i < splineLines.Count; i++)
+        {
+            availableLines[i] = splineLines[i].Line;
+            lineWeights[i] = splineLines[i].ChoiceWeight;
+        }
+
+        reliableLine = availableLines[0];
+        if (!splineLines[0].IsReliable && !warnedNoReliableLine)
+        {
+            warnedNoReliableLine = true;
+            Debug.LogWarning($"Ninguna trazada tiene marcado Is Reliable: se usa '{splineLines[0].name}' como fiable.", splineLines[0]);
+        }
+
+        racingLine = startingLineChoice >= 0 && startingLineChoice < availableLines.Length
+            ? availableLines[startingLineChoice]
+            : ChooseLine();
+        needsLineReacquire = true;
+    }
+
+    // Elige una trazada al azar según su peso (la actual también cuenta: a veces el piloto decide seguir igual).
+    private RacingLine ChooseLine()
+    {
+        float total = 0f;
+        foreach (float weight in lineWeights)
+        {
+            total += Mathf.Max(0f, weight);
+        }
+
+        if (total <= 0f)
+        {
+            return reliableLine;
+        }
+
+        float pick = Random.value * total;
+        for (int i = 0; i < availableLines.Length; i++)
+        {
+            pick -= Mathf.Max(0f, lineWeights[i]);
+            if (pick <= 0f)
+            {
+                return availableLines[i];
+            }
+        }
+
+        return availableLines[availableLines.Length - 1];
+    }
+
+    private void ScheduleNextLineChange()
+    {
+        float minimum = Mathf.Max(1f, Mathf.Min(lineChangeIntervalSeconds.x, lineChangeIntervalSeconds.y));
+        float maximum = Mathf.Max(minimum, Mathf.Max(lineChangeIntervalSeconds.x, lineChangeIntervalSeconds.y));
+        nextLineChangeTime = Time.time + Random.Range(minimum, maximum);
     }
 
     private void FixedUpdate()
@@ -131,14 +259,22 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             return;
         }
 
-        if (carController == null || UpdateRecovery())
+        if (carController == null || UpdateRespawn() || UpdateRecovery())
         {
             return;
         }
 
         if (pitTarget != null)
         {
-            DriveToPitTarget();
+            // Camino de boxes: por la trazada hasta tener la entrada cerca y por delante; solo entonces se va directo a ella.
+            if (approachingPitEntry && UsesRacingLine && !IsPitEntryClose())
+            {
+                DriveRacingLine();
+            }
+            else
+            {
+                DriveToPitTarget();
+            }
         }
         else if (UsesRacingLine)
         {
@@ -163,40 +299,120 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             lineIndex = racingLine.FindClosestIndex(position, lineIndex, 3, 12);
             if (FlatDistance(racingLine.GetPoint(lineIndex), position) > offTrackRecoverDistance)
             {
+                // Muy lejos de su trazada (se ha salido): vuelve a la fiable y se recoloca en ella.
+                FallBackToReliableLine();
                 lineIndex = racingLine.FindClosestIndex(position);
             }
         }
 
         float currentSpeedKph = carController.CurrentSpeedKph;
         float lookAhead = lookAheadMinimum + currentSpeedKph * lookAheadPerKph;
-        int lookAheadIndex = lineIndex + Mathf.RoundToInt(lookAhead / racingLine.PointSpacing);
 
-        float desiredOffset = ComputeTrafficOffset(currentSpeedKph, out float trafficSpeedCapKph);
-        lateralOffset = Mathf.MoveTowards(lateralOffset, desiredOffset, 3f * Time.fixedDeltaTime);
-        float clampedOffset = Mathf.Clamp(lateralOffset, -racingLine.GetLeftRoom(lookAheadIndex), racingLine.GetRightRoom(lookAheadIndex));
-        Vector3 target = racingLine.GetPointAhead(lineIndex, lookAhead) + racingLine.GetRight(lookAheadIndex) * clampedOffset;
-
-        // Mira la velocidad del tramo que tendrá delante cuando reaccione, no solo la del punto actual.
-        float reactionDistance = currentSpeedKph / 3.6f * reactionTime;
-        int reactionPoints = Mathf.CeilToInt(reactionDistance / racingLine.PointSpacing) + 1;
-        float lineSpeedKph = float.MaxValue;
-        for (int i = 0; i <= reactionPoints; i++)
+        // Sin tráfico, cada piloto va un poco a su lado de la trazada; al adelantar manda el adelantamiento.
+        float desiredOffset = ComputeTrafficOffset(currentSpeedKph, out float trafficSpeedCapKph, out bool inTraffic);
+        if (!inTraffic)
         {
-            lineSpeedKph = Mathf.Min(lineSpeedKph, racingLine.GetSpeedKph(lineIndex + i));
+            desiredOffset += personalBias;
         }
 
-        float paceFactor = Mathf.Lerp(slowestPaceFactor, 1f, effectiveDifficulty) * racingSpeedMultiplier;
+        // Al esquivar un coche se aparta más rápido que al volver a su sitio.
+        lateralOffset = Mathf.MoveTowards(lateralOffset, desiredOffset, (inTraffic ? 5f : 3f) * Time.fixedDeltaTime);
+        UpdateBlocked(trafficSpeedCapKph, currentSpeedKph);
+        GetLineTarget(racingLine, lineIndex, lookAhead, currentSpeedKph, out Vector3 target, out float lineSpeedKph);
+
+        // Cambio de trazada en curso: se pasa poco a poco de la anterior a la nueva, sin volantazos.
+        if (previousLine != null)
+        {
+            previousLineIndex = previousLine.FindClosestIndex(position, previousLineIndex, 3, 12);
+            GetLineTarget(previousLine, previousLineIndex, lookAhead, currentSpeedKph, out Vector3 previousTarget, out float previousSpeedKph);
+            lineBlend = Mathf.Min(1f, lineBlend + Time.fixedDeltaTime / lineChangeSeconds);
+            float blend = Mathf.SmoothStep(0f, 1f, lineBlend);
+            target = Vector3.Lerp(previousTarget, target, blend);
+            lineSpeedKph = Mathf.Lerp(previousSpeedKph, lineSpeedKph, blend);
+            if (lineBlend >= 1f)
+            {
+                previousLine = null;
+            }
+        }
+        else
+        {
+            ConsiderLineChange(position, inTraffic);
+        }
+
+        float paceNoise = (Mathf.PerlinNoise(Time.time * 0.05f, paceSeed) * 2f - 1f) * paceVariation;
+        float paceFactor = Mathf.Lerp(slowestPaceFactor, 1f, effectiveDifficulty) * racingSpeedMultiplier * (1f + paceNoise);
         float targetSpeedKph = Mathf.Min(lineSpeedKph * paceFactor, trafficSpeedCapKph);
         ApplyDrive(PurePursuitSteering(target), targetSpeedKph);
     }
 
-    // Si hay un coche lento delante en nuestra trazada, se abre hacia el lado con más hueco; si no cabe, se queda detrás.
-    private float ComputeTrafficOffset(float currentSpeedKph, out float speedCapKph)
+    // Punto al que apuntar y velocidad máxima que permite una trazada desde el punto 'index'.
+    private void GetLineTarget(RacingLine line, int index, float lookAhead, float currentSpeedKph, out Vector3 target, out float lineSpeedKph)
+    {
+        int lookAheadIndex = index + Mathf.RoundToInt(lookAhead / line.PointSpacing);
+        float clampedOffset = Mathf.Clamp(lateralOffset, -line.GetLeftRoom(lookAheadIndex), line.GetRightRoom(lookAheadIndex));
+        target = line.GetPointAhead(index, lookAhead) + line.GetRight(lookAheadIndex) * clampedOffset;
+
+        // Mira la velocidad del tramo que tendrá delante cuando reaccione, no solo la del punto actual.
+        float reactionDistance = currentSpeedKph / 3.6f * reactionTime;
+        int reactionPoints = Mathf.CeilToInt(reactionDistance / line.PointSpacing) + 1;
+        lineSpeedKph = float.MaxValue;
+        for (int i = 0; i <= reactionPoints; i++)
+        {
+            lineSpeedKph = Mathf.Min(lineSpeedKph, line.GetSpeedKph(index + i));
+        }
+    }
+
+    // De vez en cuando el piloto elige otra trazada, pero solo en un tramo rápido (nunca a mitad de curva) y sin tráfico.
+    private void ConsiderLineChange(Vector3 position, bool inTraffic)
+    {
+        if (availableLines.Length < 2 || inTraffic || Time.time < nextLineChangeTime || Time.time < reliableUntilTime)
+        {
+            return;
+        }
+
+        if (racingLine.GetSpeedKph(lineIndex) < racingLine.GetTopSpeedKph() * 0.85f)
+        {
+            return;
+        }
+
+        ScheduleNextLineChange();
+        RacingLine choice = ChooseLine();
+        if (choice == null || choice == racingLine)
+        {
+            return;
+        }
+
+        previousLine = racingLine;
+        previousLineIndex = lineIndex;
+        racingLine = choice;
+        lineIndex = choice.FindClosestIndex(position);
+        lineBlend = 0f;
+    }
+
+    private void FallBackToReliableLine()
+    {
+        reliableUntilTime = Time.time + reliableLineAfterTroubleSeconds;
+        previousLine = null;
+        lineBlend = 1f;
+        if (reliableLine != null)
+        {
+            racingLine = reliableLine;
+        }
+    }
+
+    // Coche delante (o al lado) en nuestro camino: se pasa dejándole 'overtakeOffset' metros de lado, por el lado donde
+    // quepa sin salirse del asfalto y que menos haya que desviarse. Si no cabe por ninguno, se queda detrás.
+    private float ComputeTrafficOffset(float currentSpeedKph, out float speedCapKph, out bool inTraffic)
     {
         speedCapKph = float.MaxValue;
+        inTraffic = false;
         Vector3 forward = Flatten(carController.WorldForward);
         Vector3 right = Vector3.Cross(Vector3.up, forward);
+        float clearance = Mathf.Max(overtakeOffset, 2.6f);
+        // Cuanto más rápido, más lejos mira: 2,5 s de camino como mínimo.
+        float detectionDistance = Mathf.Max(carDetectionDistance, currentSpeedKph / 3.6f * 2.5f);
         float offset = 0f;
+        float nearestAhead = float.MaxValue;
 
         foreach (ArcadeCarController other in otherCars)
         {
@@ -209,46 +425,62 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             relative.y = 0f;
             float ahead = Vector3.Dot(relative, forward);
             float side = Vector3.Dot(relative, right);
-            if (ahead <= 0f || ahead > carDetectionDistance || Mathf.Abs(side) > 3.5f)
+            // También cuenta un coche justo al lado (ahead un poco negativo), para no cerrarle la puerta.
+            if (ahead < -1.5f || ahead > detectionDistance || Mathf.Abs(side) > clearance + 1.5f
+                || Mathf.Abs(other.transform.position.y - transform.position.y) > 3f)
             {
                 continue;
             }
 
             float otherSpeedKph = other.CurrentSpeedKph;
-            bool closingIn = currentSpeedKph - otherSpeedKph > 5f || ahead < followGap * 2f;
+            bool closingIn = currentSpeedKph - otherSpeedKph > 3f || ahead < followGap * 2f;
             if (!closingIn)
             {
                 continue;
             }
 
-            float preferred = side >= 0f ? -overtakeOffset : overtakeOffset;
-            if (HasRoom(preferred))
+            inTraffic = true;
+            if (ahead >= nearestAhead)
             {
-                offset = preferred;
+                continue;
             }
-            else if (HasRoom(-preferred))
+
+            nearestAhead = ahead;
+
+            // Dónde está el otro coche respecto a nuestra trazada (en el punto de la trazada a su altura),
+            // y por qué lado se le puede pasar sin salirse del asfalto.
+            int otherIndex = racingLine.FindClosestIndex(other.transform.position, lineIndex, 0,
+                Mathf.CeilToInt(Mathf.Max(0f, ahead) / racingLine.PointSpacing) + 4);
+            float otherLateral = Vector3.Dot(other.transform.position - racingLine.GetPoint(otherIndex), racingLine.GetRight(otherIndex));
+            float passRight = otherLateral + clearance;
+            float passLeft = otherLateral - clearance;
+            bool rightFits = passRight <= racingLine.GetRightRoom(otherIndex);
+            bool leftFits = -passLeft <= racingLine.GetLeftRoom(otherIndex);
+            bool canPass = rightFits || leftFits;
+            if (rightFits && (!leftFits || Mathf.Abs(passRight - lateralOffset) <= Mathf.Abs(passLeft - lateralOffset)))
             {
-                offset = -preferred;
+                offset = passRight;
+            }
+            else if (leftFits)
+            {
+                offset = passLeft;
             }
             else
             {
-                speedCapKph = Mathf.Min(speedCapKph, Mathf.Max(0f, otherSpeedKph - 2f));
+                offset = 0f;
             }
 
-            if (ahead < followGap && Mathf.Abs(side) < 2f)
+            // Mientras el otro coche esté en nuestro camino (aún no nos hemos apartado, o no cabe), frenar a tiempo
+            // para quedarse detrás de él: nunca llegar a tocarle.
+            if (ahead > 0f && (Mathf.Abs(side) < 2.2f || !canPass))
             {
-                speedCapKph = Mathf.Min(speedCapKph, otherSpeedKph * 0.95f);
+                float gap = Mathf.Max(0f, ahead - followGap);
+                float stopSpeedKph = Mathf.Sqrt(2f * 6f * gap) * 3.6f;
+                speedCapKph = Mathf.Min(speedCapKph, otherSpeedKph + stopSpeedKph);
             }
         }
 
         return offset;
-    }
-
-    private bool HasRoom(float offset)
-    {
-        return offset >= 0f
-            ? racingLine.GetRightRoom(lineIndex) >= offset
-            : racingLine.GetLeftRoom(lineIndex) >= -offset;
     }
 
     private float PurePursuitSteering(Vector3 target)
@@ -268,7 +500,14 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
 
         float distance = Mathf.Max(toTarget.magnitude, 1f);
         float wheelAngle = Mathf.Atan(2f * wheelbase * Mathf.Sin(alpha * Mathf.Deg2Rad) / distance) * Mathf.Rad2Deg;
-        return Mathf.Clamp((wheelAngle + noise) / wheelSteerAngle, -1f, 1f);
+        // El coche gira menos las ruedas cuanto más rápido va: se divide por lo que puede girar ahora, no por el máximo en parado.
+        float availableAngle = carController.CurrentMaximumSteerAngle;
+        if (availableAngle < 1f)
+        {
+            availableAngle = wheelSteerAngle;
+        }
+
+        return Mathf.Clamp((wheelAngle + noise) / availableAngle, -1f, 1f);
     }
 
     private void DriveToPitTarget()
@@ -300,6 +539,38 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         {
             pitTarget = null;
             needsLineReacquire = true;
+            RejoinTrackIfBlocked();
+        }
+    }
+
+    private bool IsPitEntryClose()
+    {
+        Vector3 toEntry = pitTarget.position - transform.position;
+        toEntry.y = 0f;
+        return toEntry.magnitude < 30f && Vector3.Dot(Flatten(carController.WorldForward), toEntry.normalized) > 0.3f;
+    }
+
+    // Al salir de boxes: si entre el coche y la trazada hay un muro (el pit lane no tiene salida a la pista),
+    // reaparece en la pista a su lado en vez de chocar contra el muro.
+    private void RejoinTrackIfBlocked()
+    {
+        RacingLine line = reliableLine != null ? reliableLine : racingLine;
+        if (line == null || line.Count < 3)
+        {
+            return;
+        }
+
+        Vector3 from = transform.position + Vector3.up * 0.6f;
+        int nearest = line.FindClosestIndex(transform.position);
+        Vector3 to = line.GetPoint(nearest) + Vector3.up * 0.6f;
+        Vector3 path = to - from;
+        foreach (RaycastHit hit in Physics.RaycastAll(from, path.normalized, path.magnitude, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+        {
+            if (hit.collider.attachedRigidbody == null)
+            {
+                RespawnOnLine(line, nearest, "sale de boxes, pero el pit lane no tiene salida a la pista");
+                return;
+            }
         }
     }
 
@@ -375,8 +646,10 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             carController.SetExternalDriveInput(reverseSteering, -1f, 0f, 0f);
             if (reverseTimer <= 0f)
             {
+                // Después de atascarse, a lo seguro: la trazada fiable durante un rato.
                 needsLineReacquire = true;
                 lastThrottle = 0f;
+                FallBackToReliableLine();
             }
 
             return true;
@@ -389,10 +662,100 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             return false;
         }
 
-        stuckTimer = 0f;
-        reverseTimer = reverseSeconds;
-        reverseSteering = -Mathf.Sign(lastSteering);
+        StartRecovery();
         return true;
+    }
+
+    // Muy lejos de la trazada fiable, o bastante por debajo de ella (se ha caído del circuito), durante un rato:
+    // reaparece sobre la trazada mirando hacia delante, parado. Evita que la IA se pierda para siempre.
+    private bool UpdateRespawn()
+    {
+        RacingLine line = reliableLine != null ? reliableLine : racingLine;
+        if (line == null || line.Count < 3)
+        {
+            return false;
+        }
+
+        Vector3 position = transform.position;
+        int nearest = line.FindClosestIndex(position);
+        Vector3 linePoint = line.GetPoint(nearest);
+        // Fuera del circuito, caído, volcado, sin tocar el suelo (más que un salto) o atascado una y otra vez en el mismo sitio.
+        bool lost = FlatDistance(linePoint, position) > respawnDistance
+            || position.y < linePoint.y - 6f
+            || Vector3.Angle(transform.up, Vector3.up) > 70f
+            || !carController.AnyWheelOnGround
+            || consecutiveStucks >= 4;
+        lostTimer = lost ? lostTimer + Time.fixedDeltaTime : 0f;
+        if (lostTimer < respawnAfterSeconds)
+        {
+            return false;
+        }
+
+        lostTimer = 0f;
+        RespawnOnLine(line, nearest, "se había salido del circuito");
+        return true;
+    }
+
+    private void RespawnOnLine(RacingLine line, int index, string reason)
+    {
+        Vector3 linePoint = line.GetPoint(index);
+        Vector3 direction = line.GetPoint(index + 1) - line.GetPoint(index - 1);
+        direction.y = 0f;
+        Rigidbody body = carController.GetComponent<Rigidbody>();
+        // Derecho y con el morro hacia delante en la trazada, esté como esté el coche ahora (incluso volcado).
+        Vector3 localForward = transform.InverseTransformDirection(carController.WorldForward);
+        localForward.y = 0f;
+        if (localForward.sqrMagnitude < 0.0001f)
+        {
+            localForward = Vector3.forward;
+        }
+
+        Quaternion rotation = Quaternion.LookRotation(Flatten(direction)) * Quaternion.Inverse(Quaternion.LookRotation(localForward.normalized));
+        Vector3 spawn = linePoint + Vector3.up * 1.5f;
+        if (body != null)
+        {
+            body.linearVelocity = Vector3.zero;
+            body.angularVelocity = Vector3.zero;
+            body.position = spawn;
+            body.rotation = rotation;
+        }
+
+        transform.SetPositionAndRotation(spawn, rotation);
+        FallBackToReliableLine();
+        needsLineReacquire = true;
+        reverseTimer = 0f;
+        stuckTimer = 0f;
+        consecutiveStucks = 0;
+        lostTimer = 0f;
+        RespawnCount++;
+        Debug.Log($"'{name}' {reason}: reaparece en la trazada ({spawn}).", this);
+    }
+
+    // Parado detrás de un coche que no se mueve y sin hueco para pasarle: al rato, marcha atrás para buscar otro camino.
+    private void UpdateBlocked(float trafficSpeedCapKph, float currentSpeedKph)
+    {
+        bool blocked = trafficSpeedCapKph < 5f && currentSpeedKph < 3f;
+        blockedTimer = blocked ? blockedTimer + Time.fixedDeltaTime : 0f;
+        if (blockedTimer >= 4f)
+        {
+            blockedTimer = 0f;
+            StartRecovery();
+        }
+    }
+
+    private void StartRecovery()
+    {
+        // Si se vuelve a atascar en el mismo sitio poco después, la marcha atrás dura más y se gira hacia el otro lado.
+        Vector3 position = transform.position;
+        bool sameSpot = Time.time - lastStuckTime < 10f && FlatDistance(position, lastStuckPosition) < 5f;
+        consecutiveStucks = sameSpot ? consecutiveStucks + 1 : 1;
+        lastStuckTime = Time.time;
+        lastStuckPosition = position;
+
+        stuckTimer = 0f;
+        reverseTimer = reverseSeconds * Mathf.Min(3, consecutiveStucks);
+        float steerSign = Mathf.Abs(lastSteering) > 0.05f ? Mathf.Sign(lastSteering) : 1f;
+        reverseSteering = consecutiveStucks % 2 == 1 ? -steerSign : steerSign;
     }
 
     private void AdvanceWaypoint()
