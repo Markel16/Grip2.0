@@ -112,6 +112,50 @@ public sealed class ArcadeCarController : MonoBehaviour
     [SerializeField, Min(0f)] private float powerSlideMinSpeedKph = 10f;
     [SerializeField, Min(0f)] private float powerSlideMaxSpeedKph = 120f;
 
+    [Header("Física estable (sin temblores)")]
+    [Tooltip("Pasos internos con los que Unity calcula las ruedas en cada paso de física (despacio / deprisa). "
+        + "Con pocos, las ruedas vibran y el coche tiembla.")]
+    [SerializeField, Range(1, 30)] private int wheelSubstepsSlow = 12;
+    [SerializeField, Range(1, 30)] private int wheelSubstepsFast = 15;
+    [Tooltip("Dónde empujan las ruedas: 0 = desde el suelo (el coche cabecea al frenar y se inclina en las curvas); "
+        + "1 = a la altura del centro de masas (va plano y estable, como un F1).")]
+    [SerializeField, Range(0f, 1f)] private float wheelForcesAtCenterOfMass = 1f;
+    [Tooltip("Rozamiento mínimo del eje de cada rueda. El de Unity (0.25) deja que las ruedas vibren al acelerar.")]
+    [SerializeField, Min(0f)] private float minimumWheelDampingRate = 1f;
+    [Tooltip("Inercia mínima de cabeceo, en veces masa × (distancia entre ejes / 2)². La que calcula Unity para este coche "
+        + "es tan pequeña que la suspensión hace vibrar el morro. 0 = dejar la de Unity.")]
+    [SerializeField, Min(0f)] private float minimumPitchInertia = 1f;
+
+    [Header("Sensación de conducción")]
+    [Tooltip("Lo rápido que gira el volante del jugador hacia un lado (de recto a tope = 1 / este valor segundos). "
+        + "Con teclado evita los volantazos.")]
+    [SerializeField, Min(0.5f)] private float steerSpeed = 5f;
+    [Tooltip("Lo rápido que vuelve el volante al centro o cambia de lado.")]
+    [SerializeField, Min(0.5f)] private float steerReturnSpeed = 8f;
+    [Tooltip("Empuje extra al acelerar (m/s²) con el coche despacio; se reduce hasta 0 a la velocidad máxima. "
+        + "Hace que salga disparado de las curvas sin que patinen las ruedas.")]
+    [SerializeField, Min(0f)] private float launchBoostAcceleration = 5f;
+    [Tooltip("Control de tracción: si las ruedas motrices patinan más que esto se les quita motor poco a poco (0 = sin control).")]
+    [SerializeField, Min(0f)] private float tractionControlSlip = 0.3f;
+    [Tooltip("Ayuda anti-trompos: si el coche se cruza más de lo normal, lo endereza hacia donde va. 0 = sin ayuda.")]
+    [SerializeField, Range(0f, 1f)] private float spinRecovery = 0.7f;
+    [Tooltip("Ángulo de derrape (grados) que se deja libre. Con el freno de mano se permite el triple para poder derrapar.")]
+    [SerializeField, Range(5f, 45f)] private float allowedSlipAngle = 12f;
+
+    [Header("Mando (gamepad)")]
+    [Tooltip("Conducir con mando: stick izquierdo = volante, RT = acelerar, LT = frenar (y marcha atrás casi parado), "
+        + "A = freno de mano. Funciona a la vez que el teclado. Solo en el coche del jugador.")]
+    [SerializeField] private bool gamepadEnabled = true;
+    [Tooltip("Zona muerta extra del stick (Unity ya ignora el 12,5 % del centro). Súbela solo si el coche gira solo con el stick suelto.")]
+    [SerializeField, Range(0f, 0.4f)] private float gamepadSteerDeadzone = 0f;
+    [Tooltip("Respuesta del stick: 1 = lineal. Más alto = más fino en el centro (pequeñas correcciones) sin perder el giro a tope.")]
+    [SerializeField, Range(1f, 3f)] private float gamepadSteerCurve = 1.3f;
+    [Tooltip("Los gatillos por debajo de este valor no cuentan (evita que el coche acelere o frene solo).")]
+    [SerializeField, Range(0f, 0.3f)] private float gamepadTriggerDeadzone = 0.05f;
+    [Tooltip("Vibración del mando al derrapar, bloquear ruedas, patinar, pisar grava/hierba o chocar.")]
+    [SerializeField] private bool gamepadVibration = true;
+    [SerializeField, Range(0f, 1f)] private float gamepadVibrationStrength = 0.6f;
+
     private readonly List<InputAction> actionsEnabledByThisController = new List<InputAction>();
     private float steeringInput;
     private float throttleInput;
@@ -125,6 +169,15 @@ public sealed class ArcadeCarController : MonoBehaviour
     private float previousThrottle;
     private float powerSlideTimer;
     private float powerSlideDirection = 1f;
+    private float smoothedSteering;
+    private float throttleReleasedSeconds;
+    private float powerSlideCooldown;
+    private float currentDrift;
+    private Gamepad rumblePad;
+    private float rumbleLow;
+    private float rumbleHigh;
+    private float impactRumble;
+    private Vector3 lastVelocityForRumble;
 
     public float FuelCapacityLiters => fuelCapacityLiters;
     public float FuelRemainingLiters => fuelRemainingLiters;
@@ -164,6 +217,85 @@ public sealed class ArcadeCarController : MonoBehaviour
         fuelCapacityLiters = Mathf.Max(0.1f, fuelCapacityLiters);
         fuelRemainingLiters = Mathf.Clamp(fuelRemainingLiters, 0f, fuelCapacityLiters);
         ApplyCenterOfMass();
+        EnsurePitchInertia();
+        ConfigureWheelsForStability();
+    }
+
+    // Sube la inercia de cabeceo (girar alrededor del eje que va de rueda izquierda a derecha) si es demasiado baja.
+    private void EnsurePitchInertia()
+    {
+        if (vehicleBody == null || minimumPitchInertia <= 0f || wheels == null || wheels.Length == 0)
+        {
+            return;
+        }
+
+        float halfWheelbase = GetWheelbase() * 0.5f;
+        float target = vehicleBody.mass * halfWheelbase * halfWheelbase * minimumPitchInertia;
+        Vector3 pitchAxis = vehicleBody.transform.InverseTransformDirection(
+            transform.TransformDirection(Vector3.Cross(Vector3.up, LocalForward))).normalized;
+
+        // El tensor de inercia está en sus ejes principales; se busca el que coincide con el de cabeceo.
+        Vector3 tensor = vehicleBody.inertiaTensor;
+        Quaternion tensorRotation = vehicleBody.inertiaTensorRotation;
+        int pitchIndex = -1;
+        float bestAlignment = 0f;
+        for (int i = 0; i < 3; i++)
+        {
+            Vector3 principal = Vector3.zero;
+            principal[i] = 1f;
+            float alignment = Mathf.Abs(Vector3.Dot(tensorRotation * principal, pitchAxis));
+            if (alignment > bestAlignment)
+            {
+                bestAlignment = alignment;
+                pitchIndex = i;
+            }
+        }
+
+        if (pitchIndex < 0 || bestAlignment < 0.95f || tensor[pitchIndex] >= target)
+        {
+            return;
+        }
+
+        tensor[pitchIndex] = target;
+        vehicleBody.inertiaTensor = tensor;
+        vehicleBody.inertiaTensorRotation = tensorRotation;
+    }
+
+    // Ajustes de las WheelCollider que quitan los temblores (medido: el cabeceo rápido baja de ~25 a ~4 grados/s por paso).
+    private void ConfigureWheelsForStability()
+    {
+        if (vehicleBody == null || wheels == null)
+        {
+            return;
+        }
+
+        bool substepsConfigured = false;
+        Vector3 centerOfMass = vehicleBody.worldCenterOfMass;
+        foreach (WheelSetup wheel in wheels)
+        {
+            WheelCollider wheelCollider = wheel != null && wheel.Tire != null ? wheel.Tire.Collider : null;
+            if (wheelCollider == null)
+            {
+                continue;
+            }
+
+            // Se configura una vez por coche (vale para todas sus ruedas).
+            if (!substepsConfigured)
+            {
+                wheelCollider.ConfigureVehicleSubsteps(5f, wheelSubstepsSlow, wheelSubstepsFast);
+                substepsConfigured = true;
+            }
+
+            wheelCollider.wheelDampingRate = Mathf.Max(wheelCollider.wheelDampingRate, minimumWheelDampingRate);
+
+            // Punto donde empujan la suspensión y el neumático, medido desde la base de la rueda en reposo.
+            Vector3 up = wheelCollider.transform.up;
+            Vector3 restCenter = wheelCollider.transform.TransformPoint(wheelCollider.center)
+                - up * (wheelCollider.suspensionDistance * (1f - wheelCollider.suspensionSpring.targetPosition));
+            Vector3 restBase = restCenter - up * wheelCollider.radius;
+            float centerOfMassHeight = Vector3.Dot(centerOfMass - restBase, up);
+            wheelCollider.forceAppPointDistance = Mathf.Max(0f, centerOfMassHeight * wheelForcesAtCenterOfMass);
+        }
     }
 
     // Un F1 lleva el peso muy pegado al suelo: bajar el centro de masas hace que se incline mucho menos al girar.
@@ -193,12 +325,27 @@ public sealed class ArcadeCarController : MonoBehaviour
         }
 
         actionsEnabledByThisController.Clear();
+        StopRumble();
+    }
+
+    private void OnDestroy()
+    {
+        StopRumble();
+    }
+
+    private void OnApplicationFocus(bool hasFocus)
+    {
+        if (!hasFocus)
+        {
+            StopRumble();
+        }
     }
 
     private void Update()
     {
         if (externalInputMode)
         {
+            StopRumble();
             return;
         }
 
@@ -208,10 +355,134 @@ public sealed class ArcadeCarController : MonoBehaviour
         reverseInput = Mathf.Clamp01(-moveInput.y);
         brakeInput = Mathf.Clamp01(ReadAction(brakeAction));
         handbrakeInput = Mathf.Clamp01(ReadAction(handbrakeAction));
+
+        // El mando se suma al teclado: manda el que más pida. Solo el coche del jugador (el que tiene acciones asignadas).
+        Gamepad pad = gamepadEnabled && moveAction != null ? Gamepad.current : null;
+        if (pad != null)
+        {
+            ReadGamepad(pad);
+        }
+
+        UpdateRumble(pad);
+    }
+
+    private void ReadGamepad(Gamepad pad)
+    {
+        float stick = pad.leftStick.ReadValue().x;
+        float magnitude = Mathf.InverseLerp(gamepadSteerDeadzone, 1f, Mathf.Abs(stick));
+        float steering = Mathf.Sign(stick) * Mathf.Pow(magnitude, gamepadSteerCurve);
+        if (Mathf.Abs(steering) > Mathf.Abs(steeringInput))
+        {
+            steeringInput = Mathf.Clamp(steering, -1f, 1f);
+        }
+
+        throttleInput = Mathf.Max(throttleInput, ReadTrigger(pad.rightTrigger.ReadValue()));
+        // LT hace lo mismo que la S: frena yendo hacia delante y da marcha atrás casi parado.
+        reverseInput = Mathf.Max(reverseInput, ReadTrigger(pad.leftTrigger.ReadValue()));
+        if (pad.buttonSouth.isPressed)
+        {
+            handbrakeInput = 1f;
+        }
+    }
+
+    private float ReadTrigger(float value)
+    {
+        return Mathf.InverseLerp(gamepadTriggerDeadzone, 1f, value);
+    }
+
+    // Vibración: motor grave para golpes y grava/hierba, motor agudo para derrapes y ruedas que patinan o se bloquean.
+    // Solo lee el estado del coche; no cambia nada de la física.
+    private void UpdateRumble(Gamepad pad)
+    {
+        if (pad != rumblePad)
+        {
+            StopRumble();
+            rumblePad = pad;
+        }
+
+        impactRumble = Mathf.MoveTowards(impactRumble, 0f, Time.unscaledDeltaTime * 3f);
+        if (pad == null || !gamepadVibration || Time.timeScale <= 0f || !Application.isFocused || vehicleBody == null)
+        {
+            StopRumble();
+            return;
+        }
+
+        float speedKph = CurrentSpeedKph;
+        float moving = Mathf.InverseLerp(8f, 30f, speedKph);
+        float slide = Mathf.InverseLerp(10f, 35f, Mathf.Abs(GetSlipAngle())) * moving;
+        float spin = 0f;
+        float locked = 0f;
+        if (wheels != null)
+        {
+            foreach (WheelSetup wheel in wheels)
+            {
+                WheelCollider wheelCollider = wheel != null && wheel.Tire != null ? wheel.Tire.Collider : null;
+                if (wheelCollider == null || !wheelCollider.GetGroundHit(out WheelHit hit))
+                {
+                    continue;
+                }
+
+                spin = Mathf.Max(spin, Mathf.InverseLerp(0.4f, 1f, hit.forwardSlip));
+                locked = Mathf.Max(locked, Mathf.InverseLerp(0.4f, 1f, -hit.forwardSlip) * moving);
+            }
+        }
+
+        float low = Mathf.Max(impactRumble, Mathf.Clamp01(SurfaceRoughness * 1.5f), locked * 0.5f);
+        float high = Mathf.Max(slide * 0.7f, spin * 0.5f, locked * 0.6f);
+        if (pitStopHeld || raceStartHeld)
+        {
+            low = 0f;
+            high = 0f;
+        }
+
+        SetRumble(pad, low * gamepadVibrationStrength, high * gamepadVibrationStrength);
+    }
+
+    private void SetRumble(Gamepad pad, float low, float high)
+    {
+        low = Mathf.Clamp01(low);
+        high = Mathf.Clamp01(high);
+        // Solo se manda al mando cuando cambia de verdad, para no saturarlo de mensajes.
+        if (Mathf.Abs(low - rumbleLow) < 0.02f && Mathf.Abs(high - rumbleHigh) < 0.02f)
+        {
+            return;
+        }
+
+        rumbleLow = low;
+        rumbleHigh = high;
+        pad.SetMotorSpeeds(low, high);
+    }
+
+    private void StopRumble()
+    {
+        if (rumblePad != null && (rumbleLow > 0f || rumbleHigh > 0f))
+        {
+            rumblePad.SetMotorSpeeds(0f, 0f);
+        }
+
+        rumbleLow = 0f;
+        rumbleHigh = 0f;
+    }
+
+    // Golpes: un cambio de velocidad mucho más brusco que la frenada más fuerte es un choque.
+    private void TrackImpactForRumble()
+    {
+        if (vehicleBody == null || externalInputMode)
+        {
+            return;
+        }
+
+        Vector3 velocity = vehicleBody.linearVelocity;
+        Vector3 change = Vector3.ProjectOnPlane(velocity - lastVelocityForRumble, Vector3.up);
+        lastVelocityForRumble = velocity;
+        float acceleration = change.magnitude / Time.fixedDeltaTime;
+        impactRumble = Mathf.Max(impactRumble, Mathf.InverseLerp(60f, 250f, acceleration));
     }
 
     private void FixedUpdate()
     {
+        TrackImpactForRumble();
+
         if (pitStopHeld || raceStartHeld)
         {
             steeringInput = 0f;
@@ -252,7 +523,22 @@ public sealed class ArcadeCarController : MonoBehaviour
         float speedFactor = vehicleBody == null
             ? 0f
             : Mathf.Clamp01(Mathf.Abs(forwardSpeedKph) / maximumSpeedKph);
-        float steerAngle = steeringInput
+
+        // Volante del jugador: con teclado las teclas son todo o nada; el volante va hacia ellas rápido pero sin saltos.
+        // La IA ya manda un volante suave, se usa tal cual.
+        if (externalInputMode)
+        {
+            smoothedSteering = steeringInput;
+        }
+        else
+        {
+            bool turningFurther = Mathf.Abs(steeringInput) > Mathf.Abs(smoothedSteering)
+                && (Mathf.Abs(smoothedSteering) < 0.01f || Mathf.Sign(steeringInput) == Mathf.Sign(smoothedSteering));
+            float steerRate = turningFurther ? steerSpeed * Mathf.Lerp(1f, 0.7f, speedFactor) : steerReturnSpeed;
+            smoothedSteering = Mathf.MoveTowards(smoothedSteering, steeringInput, steerRate * Time.fixedDeltaTime);
+        }
+
+        float steerAngle = smoothedSteering
             * maximumSteerAngle
             * Mathf.Lerp(1f, highSpeedSteeringFactor, speedFactor);
 
@@ -274,7 +560,16 @@ public sealed class ArcadeCarController : MonoBehaviour
             // Las ruedas que no giran son las traseras: son las que pierden agarre al derrapar.
             wheel.Tire.SetSidewaysGripModifier(wheel.Steers ? 1f : rearGrip);
             wheelCollider.steerAngle = wheel.Steers ? steerAngle : 0f;
-            wheelCollider.motorTorque = wheel.IsDriven ? motorTorque : 0f;
+            float wheelTorque = wheel.IsDriven ? motorTorque : 0f;
+
+            // Control de tracción: si la rueda patina, se le quita motor en proporción (sin cortes bruscos).
+            if (tractionControlSlip > 0f && wheelTorque > 0f && wheelCollider.GetGroundHit(out WheelHit driveHit))
+            {
+                float spin = Mathf.InverseLerp(tractionControlSlip, tractionControlSlip * 2.5f, driveHit.forwardSlip);
+                wheelTorque *= Mathf.Lerp(1f, 0.25f, spin);
+            }
+
+            wheelCollider.motorTorque = wheelTorque;
 
             // Con reparto de frenada: las 4 ruedas frenan; las que giran se llevan Front Brake Bias.
             float wheelBrakeShare = useBrakeBias
@@ -287,16 +582,20 @@ public sealed class ArcadeCarController : MonoBehaviour
             }
 
             // ABS: la rueda gira mucho más despacio de lo que avanza el coche (a punto de bloquearse): menos freno en esa rueda.
-            if (antiLockBrakes && appliedBrake > 0f && wheelCollider.GetGroundHit(out WheelHit brakeHit) && brakeHit.forwardSlip < -0.25f)
+            // Se suelta poco a poco según se acerca a bloquearse; abrir y cerrar de golpe hacía vibrar el coche.
+            if (antiLockBrakes && appliedBrake > 0f && wheelCollider.GetGroundHit(out WheelHit brakeHit))
             {
-                appliedBrake *= 0.3f;
+                float locking = Mathf.InverseLerp(0.15f, 0.4f, -brakeHit.forwardSlip);
+                appliedBrake *= Mathf.Lerp(1f, 0.3f, locking);
             }
 
             wheelCollider.brakeTorque = appliedBrake;
         }
 
         ApplyBrakeAssist(totalBrake, forwardSpeedKph);
+        ApplyLaunchBoost(motorTorque > 0f ? throttleInput : 0f, forwardSpeedKph);
         ApplyStabilityAssist(forwardSpeedKph, steerAngle);
+        ApplySpinRecovery();
         ApplyAerodynamicsAndAntiRoll();
         ApplySurfaceEffects();
     }
@@ -316,11 +615,12 @@ public sealed class ArcadeCarController : MonoBehaviour
         float driftFactor = Mathf.InverseLerp(driftMinSpeedKph, Mathf.Max(driftMinSpeedKph + 1f, driftFullSpeedKph), speedKph);
         handbrakeTorque = smoothedHandbrake * maximumHandbrakeTorque * Mathf.Lerp(1f, handbrakeBrakeAtSpeed, driftFactor);
         float drift = smoothedHandbrake * driftFactor;
+        currentDrift = drift;
         float rearGrip = Mathf.Lerp(1f, handbrakeRearGrip, drift);
 
         if (vehicleBody != null && grounded && drift > 0f)
         {
-            vehicleBody.AddTorque(transform.up * (steeringInput * drift * driftYawAssist), ForceMode.Acceleration);
+            vehicleBody.AddTorque(transform.up * (smoothedSteering * drift * driftYawAssist), ForceMode.Acceleration);
         }
 
         // Acelerón: pisar el acelerador de golpe hace que la trasera se vaya un poco, como un F1 al salir de una curva.
@@ -328,22 +628,28 @@ public sealed class ArcadeCarController : MonoBehaviour
         if (powerSlide && !externalInputMode && !pitStopHeld)
         {
             float throttleRate = (throttleInput - previousThrottle) / deltaTime;
-            bool kick = throttleRate > 3f && previousThrottle < 0.5f && throttleInput > 0.8f;
+            // Solo al pisar a fondo de verdad saliendo de una curva (gas suelto un rato y volante girado), hacia ese lado.
+            // En recta un coletazo al azar parecía un fallo, y con teclado cada toque de gas en la curva lo disparaba.
+            bool kick = throttleRate > 3f && previousThrottle < 0.5f && throttleInput > 0.8f
+                && throttleReleasedSeconds >= 0.3f && Mathf.Abs(smoothedSteering) > 0.2f && powerSlideCooldown <= 0f;
             if (kick && grounded && speedKph >= powerSlideMinSpeedKph && speedKph <= powerSlideMaxSpeedKph)
             {
                 powerSlideTimer = powerSlideSeconds;
-                powerSlideDirection = Mathf.Abs(steeringInput) > 0.1f
-                    ? Mathf.Sign(steeringInput)
-                    : (Random.value < 0.5f ? -1f : 1f);
+                powerSlideDirection = Mathf.Sign(smoothedSteering);
+                powerSlideCooldown = 2f;
             }
         }
 
+        throttleReleasedSeconds = throttleInput < 0.5f ? throttleReleasedSeconds + deltaTime : 0f;
+        powerSlideCooldown = Mathf.Max(0f, powerSlideCooldown - deltaTime);
         previousThrottle = throttleInput;
 
         if (powerSlideTimer > 0f)
         {
             powerSlideTimer = Mathf.Max(0f, powerSlideTimer - deltaTime);
-            float slide = (powerSlideTimer / powerSlideSeconds) * throttleInput;
+            // Un coletazo pequeño: si la trasera ya se ha ido más de la cuenta, deja de empujarla.
+            float overSlip = Mathf.InverseLerp(allowedSlipAngle + 3f, allowedSlipAngle - 5f, Mathf.Abs(GetSlipAngle()));
+            float slide = (powerSlideTimer / powerSlideSeconds) * throttleInput * overSlip;
             rearGrip = Mathf.Min(rearGrip, Mathf.Lerp(1f, powerSlideRearGrip, slide));
             if (vehicleBody != null && grounded)
             {
@@ -428,6 +734,69 @@ public sealed class ArcadeCarController : MonoBehaviour
         float deceleration = brake * brakeAssistDeceleration * Mathf.Lerp(lowSpeedBrakeAssist, 1f, speedFactor);
         float maximumThisStep = speed / Time.fixedDeltaTime;
         vehicleBody.AddForce(-horizontalVelocity.normalized * Mathf.Min(deceleration, maximumThisStep), ForceMode.Acceleration);
+    }
+
+    // Ángulo (grados) entre hacia donde apunta el morro y hacia donde se mueve el coche. Positivo = se mueve hacia su derecha.
+    private float GetSlipAngle()
+    {
+        if (vehicleBody == null)
+        {
+            return 0f;
+        }
+
+        Vector3 up = GetGroundNormal();
+        Vector3 velocity = Vector3.ProjectOnPlane(vehicleBody.linearVelocity, up);
+        return velocity.sqrMagnitude < 1f ? 0f : Vector3.SignedAngle(Vector3.ProjectOnPlane(WorldForward, up), velocity, up);
+    }
+
+    // Anti-trompos: cuando el coche se cruza más de lo permitido, gira el morro hacia donde va y frena el giro que lo
+    // cruzaría más. Dentro del ángulo permitido no hace nada, así que no se nota al conducir normal ni al derrapar.
+    private void ApplySpinRecovery()
+    {
+        if (spinRecovery <= 0f || vehicleBody == null || !AnyWheelGrounded())
+        {
+            return;
+        }
+
+        Vector3 up = GetGroundNormal();
+        float speed = Vector3.ProjectOnPlane(vehicleBody.linearVelocity, up).magnitude;
+        float slip = GetSlipAngle();
+        // Despacio, o yendo marcha atrás / ya dado la vuelta, no se fuerza nada.
+        if (speed < 4f || Mathf.Abs(slip) > 120f)
+        {
+            return;
+        }
+
+        float allowed = Mathf.Lerp(allowedSlipAngle, allowedSlipAngle * 3f, currentDrift);
+        float excess = Mathf.Abs(slip) - allowed;
+        if (excess <= 0f)
+        {
+            return;
+        }
+
+        float side = Mathf.Sign(slip);
+        float yawRate = Vector3.Dot(vehicleBody.angularVelocity, up);
+        float turningAway = Mathf.Max(0f, -yawRate * side);
+        float correction = side * (Mathf.Min(excess, 40f) * Mathf.Deg2Rad * 10f + turningAway * 4f);
+        float fadeIn = Mathf.Clamp01((speed - 4f) / 6f) * Mathf.Clamp01(excess / 5f);
+        vehicleBody.AddTorque(up * (correction * spinRecovery * fadeIn), ForceMode.Acceleration);
+    }
+
+    // Empuje extra hacia delante al acelerar: mucho al salir de una curva, nada a la velocidad máxima.
+    // No pasa por los neumáticos, así que no los hace patinar. Si el coche va de lado (trompo) no empuja.
+    private void ApplyLaunchBoost(float throttle, float forwardSpeedKph)
+    {
+        if (vehicleBody == null || throttle <= 0f || launchBoostAcceleration <= 0f || forwardSpeedKph < -1f || !AnyWheelGrounded())
+        {
+            return;
+        }
+
+        Vector3 groundUp = GetGroundNormal();
+        Vector3 forward = Vector3.ProjectOnPlane(WorldForward, groundUp).normalized;
+        Vector3 velocity = Vector3.ProjectOnPlane(vehicleBody.linearVelocity, groundUp);
+        float alignment = velocity.sqrMagnitude > 1f ? Mathf.Clamp01(Vector3.Dot(velocity.normalized, forward)) : 1f;
+        float speedLeft = 1f - Mathf.Clamp01(forwardSpeedKph / maximumSpeedKph);
+        vehicleBody.AddForce(forward * (launchBoostAcceleration * throttle * speedLeft * alignment * alignment), ForceMode.Acceleration);
     }
 
     private void ApplyAerodynamicsAndAntiRoll()

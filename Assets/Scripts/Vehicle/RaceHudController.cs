@@ -61,6 +61,12 @@ public sealed class RaceHudController : MonoBehaviour
             speedText = CreateSpeedText();
         }
 
+        // Menú de pausa (Start / Escape): se crea solo en cada circuito.
+        if (FindAnyObjectByType<PauseMenu>() == null)
+        {
+            gameObject.AddComponent<PauseMenu>();
+        }
+
         RefreshHud();
     }
 

@@ -625,8 +625,9 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     private void ApplyDrive(float steering, float targetSpeedKph)
     {
         float currentSpeedKph = carController.CurrentSpeedKph;
+        // Acelera a fondo hasta casi su velocidad objetivo (antes aflojaba demasiado pronto y salía lenta de las curvas).
         float throttle = currentSpeedKph < targetSpeedKph
-            ? Mathf.Clamp01((targetSpeedKph - currentSpeedKph) / 18f)
+            ? Mathf.Clamp01((targetSpeedKph - currentSpeedKph) / 7f)
             : 0f;
         float brake = currentSpeedKph > targetSpeedKph + 4f
             ? Mathf.Clamp01((currentSpeedKph - targetSpeedKph) / 16f)

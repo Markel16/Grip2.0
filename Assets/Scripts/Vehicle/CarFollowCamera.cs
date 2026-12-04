@@ -207,7 +207,7 @@ public sealed class CarFollowCamera : MonoBehaviour
 
     private void Update()
     {
-        if (!Application.isPlaying)
+        if (!Application.isPlaying || PauseMenu.IsPaused)
         {
             return;
         }

@@ -118,7 +118,7 @@ public static class RacingLineMenu
     private const string AutomaticLinesParentName = "Trazadas IA";
 
     // Recorre el circuito desde el coche del jugador y crea 3 trazadas como splines editables:
-    // la fiable (de carreras), una interior más prudente y una abierta. Sustituye las que creó antes esta misma herramienta.
+    // la fiable (de carreras), una que va por dentro de las curvas y otra por fuera. Sustituye las que creó antes esta misma herramienta.
     [MenuItem("Grip/Trazadas de la IA (splines)/Crear 3 trazadas automáticamente")]
     private static void CreateAutomaticLinesFromMenu()
     {
@@ -131,7 +131,20 @@ public static class RacingLineMenu
         Debug.Log(message);
     }
 
-    public static bool CreateAutomaticLines(out string message)
+    // Deja la trazada fiable como está (es la que usa la IA para recolocarse) y rehace solo la interior y la abierta.
+    [MenuItem("Grip/Trazadas de la IA (splines)/Rehacer la interior y la abierta (conservando la fiable)")]
+    private static void RecreateVariantLinesFromMenu()
+    {
+        if (!CreateAutomaticLines(out string message, true))
+        {
+            EditorUtility.DisplayDialog("Trazadas de la IA", message, "OK");
+            return;
+        }
+
+        Debug.Log(message);
+    }
+
+    public static bool CreateAutomaticLines(out string message, bool keepReliable = false)
     {
         ArcadeCarController playerCar = FindPlayerCar();
         if (playerCar == null)
@@ -153,12 +166,15 @@ public static class RacingLineMenu
         bool traced = tracer.TraceTrack(playerCar.transform.position, directionHints.ToArray(),
             out Vector3[] centers, out float[] halfWidths, out Vector3[] normals, out string error);
 
-        // nombre, fiable, peso, alcance de la banda elástica (m), iteraciones, margen al borde (m)
-        var specs = new (string name, bool reliable, float weight, float reach, int iterations, float margin)[]
+        // nombre, fiable, peso, estilo, alcance (m), iteraciones, margen al borde (m)
+        // Estilo 0 = trazada de carreras: la banda elástica busca el camino más corto y rápido ('alcance' = lo que mira
+        // a cada lado). +1 = por dentro de las curvas todo el rato; -1 = por fuera; en estas 'alcance' = con cuántos metros
+        // de antelación se cambia de lado antes de una curva. Así las tres se ven claramente distintas.
+        var specs = new (string name, bool reliable, float weight, float style, float reach, int iterations, float margin)[]
         {
-            ("Trazada Fiable", true, 1f, 9f, 600, 1.8f),
-            ("Trazada Interior", false, 0.5f, 5f, 600, 2.2f),
-            ("Trazada Abierta", false, 0.5f, 15f, 900, 1.6f),
+            ("Trazada Fiable", true, 1f, 0f, 9f, 600, 1.8f),
+            ("Trazada Interior", false, 1f, 1f, 18f, 0, 2.4f),
+            ("Trazada Abierta", false, 1f, -1f, 18f, 0, 2.2f),
         };
 
         Vector3[][] paths = new Vector3[specs.Length][];
@@ -166,7 +182,9 @@ public static class RacingLineMenu
         {
             for (int i = 0; i < specs.Length; i++)
             {
-                paths[i] = tracer.BuildOffsetLine(centers, normals, halfWidths, specs[i].reach, specs[i].iterations, specs[i].margin);
+                paths[i] = specs[i].style == 0f
+                    ? tracer.BuildOffsetLine(centers, normals, halfWidths, specs[i].reach, specs[i].iterations, specs[i].margin)
+                    : BuildStyledLine(centers, normals, halfWidths, specs[i].style, specs[i].margin, tracer.PointSpacing, specs[i].reach);
             }
         }
 
@@ -182,25 +200,63 @@ public static class RacingLineMenu
         Undo.SetCurrentGroupName("Crear 3 trazadas de la IA");
 
         GameObject previous = GameObject.Find(AutomaticLinesParentName);
-        if (previous != null)
+        SplineRacingLine keptReliable = null;
+        if (keepReliable && previous != null)
         {
-            Undo.DestroyObjectImmediate(previous);
-        }
-
-        foreach (SplineRacingLine other in Object.FindObjectsByType<SplineRacingLine>())
-        {
-            if (other.IsReliable)
+            foreach (SplineRacingLine existing in previous.GetComponentsInChildren<SplineRacingLine>(true))
             {
-                Debug.LogWarning($"Ya había una trazada fiable ('{other.name}'). Desmarca Is Reliable en una de las dos.", other);
+                if (existing.IsReliable && keptReliable == null)
+                {
+                    keptReliable = existing;
+                }
             }
         }
 
-        GameObject parent = new GameObject(AutomaticLinesParentName);
-        Undo.RegisterCreatedObjectUndo(parent, "Crear 3 trazadas de la IA");
+        GameObject parent;
+        if (keptReliable != null)
+        {
+            // Solo se quitan las demás; la fiable y su carpeta se quedan.
+            parent = previous;
+            foreach (SplineRacingLine existing in previous.GetComponentsInChildren<SplineRacingLine>(true))
+            {
+                if (existing != keptReliable)
+                {
+                    Undo.DestroyObjectImmediate(existing.gameObject);
+                }
+            }
+        }
+        else
+        {
+            if (previous != null)
+            {
+                Undo.DestroyObjectImmediate(previous);
+            }
+
+            foreach (SplineRacingLine other in Object.FindObjectsByType<SplineRacingLine>())
+            {
+                if (other.IsReliable)
+                {
+                    Debug.LogWarning($"Ya había una trazada fiable ('{other.name}'). Desmarca Is Reliable en una de las dos.", other);
+                }
+            }
+
+            parent = new GameObject(AutomaticLinesParentName);
+            Undo.RegisterCreatedObjectUndo(parent, "Crear 3 trazadas de la IA");
+        }
 
         List<string> report = new List<string>();
+        if (keptReliable != null)
+        {
+            report.Add($"{keptReliable.name}: se queda como estaba");
+        }
+
         for (int i = 0; i < specs.Length; i++)
         {
+            if (keptReliable != null && specs[i].reliable)
+            {
+                continue;
+            }
+
             SplineRacingLine line = CreateSplineLine(parent.transform, specs[i].name, paths[i], specs[i].reliable, specs[i].weight, out int knotCount);
             RacingLine data = line.Line;
             float length = data.Count * data.PointSpacing;
@@ -254,6 +310,99 @@ public static class RacingLineMenu
         EditorUtility.SetDirty(line);
         EditorUtility.SetDirty(line.Line);
         return line;
+    }
+
+    // Trazada con estilo propio sobre el centro de la pista: side = +1 va pegada al interior de cada curva (la toma cerrada),
+    // side = -1 va por el exterior (la toma abierta). Entre curvas cambia de lado en diagonal, sin volantazos.
+    private static Vector3[] BuildStyledLine(Vector3[] centers, Vector3[] normals, float[] halfWidths, float side, float margin, float spacing, float leadMeters)
+    {
+        int count = centers.Length;
+        spacing = Mathf.Max(0.1f, spacing);
+
+        // Hacia qué lado gira la pista en cada punto y cuánto: la "flecha" entre el punto y el centro de la cuerda de
+        // ±leadMeters. Cuanto más larga la cuerda, antes "ve" la curva y antes se cambia de lado.
+        int chord = Mathf.Max(2, Mathf.RoundToInt(leadMeters / spacing));
+        float[] bend = new float[count];
+        for (int i = 0; i < count; i++)
+        {
+            Vector3 toChordMiddle = (centers[Wrap(i - chord, count)] + centers[Wrap(i + chord, count)]) * 0.5f - centers[i];
+            Vector3 normal = normals[i];
+            toChordMiddle.y = 0f;
+            normal.y = 0f;
+            bend[i] = Vector3.Dot(toChordMiddle, normal.normalized);
+        }
+
+        bend = SmoothLoop(bend, Mathf.RoundToInt(leadMeters * 0.8f / spacing), 1);
+
+        // Lado al que tira en cada curva (del todo en curvas de 70 m de radio o más cerradas: flecha = cuerda² / (2 · radio))
+        // y con cuánta fuerza (0 en las rectas).
+        float fullBend = leadMeters * leadMeters / 140f;
+        float[] target = new float[count];
+        float[] pull = new float[count];
+        for (int i = 0; i < count; i++)
+        {
+            float strength = Mathf.Clamp(bend[i] / fullBend, -1f, 1f);
+            target[i] = side * Mathf.Sign(strength) * Mathf.Max(0f, halfWidths[i] - margin);
+            pull[i] = 0.8f * Mathf.Abs(strength);
+        }
+
+        // Banda elástica, como la trazada fiable, pero que en las curvas tira hacia dentro o hacia fuera.
+        // En las rectas no tira nada y la banda se queda recta: el cambio de lado es una diagonal suave, sin eses
+        // (con eses, la IA frenaba en mitad de la recta).
+        int reach = Mathf.Max(1, Mathf.RoundToInt(15f / spacing));
+        float[] offsets = new float[count];
+        for (int iteration = 0; iteration < 800; iteration++)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int previous = Wrap(i - reach, count);
+                int next = Wrap(i + reach, count);
+                Vector3 middle = (centers[previous] + normals[previous] * offsets[previous] + centers[next] + normals[next] * offsets[next]) * 0.5f;
+                float band = Vector3.Dot(middle - centers[i], normals[i]);
+                float limit = Mathf.Max(0f, halfWidths[i] - margin);
+                offsets[i] = Mathf.Clamp(Mathf.Lerp(band, target[i], pull[i]), -limit, limit);
+            }
+        }
+
+        Vector3[] line = new Vector3[count];
+        for (int i = 0; i < count; i++)
+        {
+            float limit = Mathf.Max(0f, halfWidths[i] - margin);
+            line[i] = centers[i] + normals[i] * Mathf.Clamp(offsets[i], -limit, limit);
+        }
+
+        return line;
+    }
+
+    // Media móvil en un circuito cerrado (el final enlaza con el principio).
+    private static float[] SmoothLoop(float[] values, int radius, int passes)
+    {
+        int count = values.Length;
+        float[] current = (float[])values.Clone();
+        radius = Mathf.Clamp(radius, 1, Mathf.Max(1, count / 4));
+        for (int pass = 0; pass < passes; pass++)
+        {
+            float[] next = new float[count];
+            for (int i = 0; i < count; i++)
+            {
+                float sum = 0f;
+                for (int k = -radius; k <= radius; k++)
+                {
+                    sum += current[Wrap(i + k, count)];
+                }
+
+                next[i] = sum / (2 * radius + 1);
+            }
+
+            current = next;
+        }
+
+        return current;
+    }
+
+    private static int Wrap(int index, int count)
+    {
+        return ((index % count) + count) % count;
     }
 
     // Puntos de control del spline: muchos en las curvas y en las rampas, pocos en las rectas.

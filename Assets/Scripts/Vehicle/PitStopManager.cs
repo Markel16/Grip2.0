@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.InputSystem;
 
 [DisallowMultipleComponent]
 public sealed class PitStopManager : MonoBehaviour
@@ -104,6 +105,12 @@ public sealed class PitStopManager : MonoBehaviour
         if (stopState == StopState.Playing)
         {
             pulseTime += Time.deltaTime;
+
+            // Con mando, el botón A hace lo mismo que ESPACIO.
+            if (!PauseMenu.IsPaused && Gamepad.current != null && Gamepad.current.buttonSouth.wasPressedThisFrame)
+            {
+                RegisterPlayerHit();
+            }
         }
 
         if (stopState == StopState.None && playerInsidePitLane && !playerServiceCompletedInLane
@@ -307,7 +314,8 @@ public sealed class PitStopManager : MonoBehaviour
 
     private void OnGUI()
     {
-        if (stopState == StopState.None)
+        // En pausa no se dibuja: taparía el menú de pausa.
+        if (stopState == StopState.None || PauseMenu.IsPaused)
         {
             return;
         }
@@ -365,7 +373,7 @@ public sealed class PitStopManager : MonoBehaviour
             }
 
             GUI.Label(new Rect(panel.x + 20f, panel.y + panel.height - 62f, panel.width - 40f, 32f),
-                statusMessage + "  Pulsa ESPACIO o toca el círculo cuando coincida.", labelStyle);
+                statusMessage + "  Pulsa ESPACIO (A en el mando) o toca el círculo cuando coincida.", labelStyle);
         }
         else
         {

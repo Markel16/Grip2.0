@@ -18,6 +18,8 @@ public static class CircuitDecorator
     private const string GroundName = "Suelo de grava";
     private const string DecorationName = "Decoración del circuito";
     private const float CellSize = 2f;
+    // Metros de grava entre el borde del asfalto y lo primero que se construye (muros, gradas, focos, vallas).
+    private const float RunOff = 6f;
 
     private static readonly List<string> report = new List<string>();
     private static readonly HashSet<string> collidersChecked = new HashSet<string>();
@@ -242,13 +244,14 @@ public static class CircuitDecorator
         ground.AddComponent<MeshRenderer>().sharedMaterial = GravelMaterial();
         ground.AddComponent<MeshCollider>().sharedMesh = mesh;
 
-        // Fuera de la pista se frena y se agarra como en una escapatoria de grava.
+        // Fuera de la pista se frena y se agarra menos, como en una escapatoria de grava; sin pasarse,
+        // para que salirse cueste tiempo pero no deje el coche clavado ni botando.
         SerializedObject surfaceData = new SerializedObject(ground.AddComponent<WheelSurface>());
         surfaceData.FindProperty("surfaceName").stringValue = "Grava";
-        surfaceData.FindProperty("gripMultiplier").floatValue = 0.45f;
+        surfaceData.FindProperty("gripMultiplier").floatValue = 0.55f;
         surfaceData.FindProperty("wearMultiplier").floatValue = 1.5f;
-        surfaceData.FindProperty("rollingResistance").floatValue = 0.9f;
-        surfaceData.FindProperty("roughness").floatValue = 0.6f;
+        surfaceData.FindProperty("rollingResistance").floatValue = 0.45f;
+        surfaceData.FindProperty("roughness").floatValue = 0.35f;
         surfaceData.FindProperty("dirtPerSecond").floatValue = 0.35f;
         surfaceData.ApplyModifiedPropertiesWithoutUndo();
 
@@ -408,11 +411,13 @@ public static class CircuitDecorator
                         float edge = EdgeDistance(anchor, outward);
                         string type = standTypes[stands % standTypes.Length];
                         bool standPlaced = false;
-                        foreach (float gap in new[] { 3.5f, 6.5f, 9.5f })
+                        // Siempre con escapatoria: el muro queda a RunOff metros del asfalto y la grada detrás.
+                        // (Con el muro pegado a la pista, quien se abría un poco se paraba en seco contra él.)
+                        foreach (float gap in new[] { RunOff + 1.8f, RunOff + 4.5f, RunOff + 7f })
                         {
                             if (TryPlaceFacing(type, anchor + outward * (edge + gap), -outward, anchor.y, out _))
                             {
-                                TryPlaceFacing("barrierWall", anchor + outward * (edge + 1.6f), -outward, anchor.y, out _, false);
+                                TryPlaceFacing("barrierWall", anchor + outward * (edge + gap - 1.8f), -outward, anchor.y, out _, false);
                                 standPlaced = true;
                                 break;
                             }
@@ -428,14 +433,14 @@ public static class CircuitDecorator
 
                         // Donde no cabe una grada, de vez en cuando una valla publicitaria o un foco.
                         bool outside = Vector3.Dot(outward, anchor - middle) > 0f;
-                        if (outside && billboards < 10 && placedOnSide == 0 && TryPlaceFacing(billboards % 2 == 0 ? "billboard" : "billboardLow", anchor + outward * (edge + 3f), -outward, anchor.y, out _))
+                        if (outside && billboards < 10 && placedOnSide == 0 && TryPlaceFacing(billboards % 2 == 0 ? "billboard" : "billboardLow", anchor + outward * (edge + RunOff), -outward, anchor.y, out _))
                         {
                             billboards++;
                             travelled += 12f;
                             continue;
                         }
 
-                        if (!outside && lights < 12 && TryPlaceFacing("lightPostLarge", anchor + outward * (edge + 2.5f), -outward, anchor.y, out _))
+                        if (!outside && lights < 12 && TryPlaceFacing("lightPostLarge", anchor + outward * (edge + RunOff), -outward, anchor.y, out _))
                         {
                             lights++;
                             travelled += 30f;
@@ -467,7 +472,7 @@ public static class CircuitDecorator
             Vector3 anchor = line.GetPoint(i);
             Vector3 outward = line.GetRight(i) * -Mathf.Sign(bend);
             float edge = EdgeDistance(anchor, outward);
-            if (TryPlaceFacing(banners % 2 == 0 ? "bannerTowerRed" : "bannerTowerGreen", anchor + outward * (edge + 4f), -outward, anchor.y, out _))
+            if (TryPlaceFacing(banners % 2 == 0 ? "bannerTowerRed" : "bannerTowerGreen", anchor + outward * (edge + RunOff + 2f), -outward, anchor.y, out _))
             {
                 banners++;
                 i += 12;

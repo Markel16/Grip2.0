@@ -1,4 +1,6 @@
 using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
@@ -21,9 +23,97 @@ public sealed class MainMenuController : MonoBehaviour
     [SerializeField] private TrackCarouselController trackCarousel;
     [SerializeField] private string defaultTrackSceneName = "CIrcuito1";
 
+    [Header("Mando")]
+    [Tooltip("Con mando: cruceta o stick para elegir botón, A para pulsarlo, B para volver atrás y LB / RB para cambiar de circuito.")]
+    [SerializeField] private bool gamepadNavigation = true;
+
+    private bool usingGamepad;
+
     private void Awake()
     {
         ShowMainMenu();
+    }
+
+    private void Update()
+    {
+        if (!gamepadNavigation)
+        {
+            return;
+        }
+
+        Gamepad pad = Gamepad.current;
+        if (pad != null && GamepadWasUsed(pad))
+        {
+            usingGamepad = true;
+        }
+        else if (Mouse.current != null && Mouse.current.delta.ReadValue().sqrMagnitude > 4f)
+        {
+            usingGamepad = false;
+        }
+
+        if (pad == null || !usingGamepad)
+        {
+            return;
+        }
+
+        // Con el ratón no hace falta tener un botón marcado, pero con el mando sí: si no hay ninguno (o se ha ocultado
+        // al cambiar de panel), se marca el primero visible.
+        EventSystem eventSystem = EventSystem.current;
+        if (eventSystem != null)
+        {
+            GameObject selected = eventSystem.currentSelectedGameObject;
+            if (selected == null || !selected.activeInHierarchy)
+            {
+                Button first = FirstAvailableButton();
+                if (first != null)
+                {
+                    eventSystem.SetSelectedGameObject(first.gameObject);
+                }
+            }
+        }
+
+        if (pad.buttonEast.wasPressedThisFrame)
+        {
+            GoBack();
+        }
+
+        if (trackCarousel != null && trackSelectionPanel != null && trackSelectionPanel.activeInHierarchy)
+        {
+            if (pad.leftShoulder.wasPressedThisFrame)
+            {
+                trackCarousel.ShowPreviousTrack();
+            }
+
+            if (pad.rightShoulder.wasPressedThisFrame)
+            {
+                trackCarousel.ShowNextTrack();
+            }
+        }
+    }
+
+    private static bool GamepadWasUsed(Gamepad pad)
+    {
+        return pad.leftStick.ReadValue().sqrMagnitude > 0.25f
+            || pad.dpad.ReadValue().sqrMagnitude > 0.25f
+            || pad.buttonSouth.wasPressedThisFrame
+            || pad.buttonEast.wasPressedThisFrame
+            || pad.startButton.wasPressedThisFrame
+            || pad.leftShoulder.wasPressedThisFrame
+            || pad.rightShoulder.wasPressedThisFrame;
+    }
+
+    private Button FirstAvailableButton()
+    {
+        Button[] candidates = { playButton, openTrackSelectionButton, openCircuitMenuButton, backButton, exitButton };
+        foreach (Button button in candidates)
+        {
+            if (button != null && button.gameObject.activeInHierarchy && button.IsInteractable())
+            {
+                return button;
+            }
+        }
+
+        return null;
     }
 
     private void OnEnable()
