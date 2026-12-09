@@ -207,7 +207,8 @@ public sealed class CarFollowCamera : MonoBehaviour
 
     private void Update()
     {
-        if (!Application.isPlaying || PauseMenu.IsPaused)
+        // En pausa o en el minijuego del pit stop (allí la Y es uno de los botones) no se cambia de cámara.
+        if (!Application.isPlaying || PauseMenu.IsPaused || PitStopScreen.MinigameOpen)
         {
             return;
         }

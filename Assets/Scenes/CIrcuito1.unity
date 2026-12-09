@@ -11595,6 +11595,12 @@ MonoBehaviour:
   tractionControlSlip: 0.3
   spinRecovery: 0.7
   allowedSlipAngle: 12
+  gamepadEnabled: 1
+  gamepadSteerDeadzone: 0
+  gamepadSteerCurve: 1.3
+  gamepadTriggerDeadzone: 0.05
+  gamepadVibration: 1
+  gamepadVibrationStrength: 0.6
 --- !u!65 &451036679
 BoxCollider:
   m_ObjectHideFlags: 0
@@ -17875,7 +17881,7 @@ Transform:
   m_GameObject: {fileID: 846779519}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 7.35, y: 10.8, z: -31.3}
+  m_LocalPosition: {x: 10.1, y: 10.8, z: -31.3}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -17897,10 +17903,12 @@ MonoBehaviour:
   exitZoneLocalPosition: {x: -8, y: 0, z: 19}
   zoneSize: {x: 8.66, y: 4, z: 7.54}
   stopSpeedKph: 1
-  serviceSeconds: 3
   missPenaltySeconds: 0.8
-  timingPulseSpeed: 1.6
+  jackDownSeconds: 0.8
+  refuelSeconds: 1.2
   refuelOnService: 1
+  perfectStopSeconds: 4
+  goodStopSeconds: 6
   aiWearPitThreshold: 45
   aiStrategyLap: 2
   aiServiceSeconds: 5
@@ -18461,6 +18469,12 @@ MonoBehaviour:
   tractionControlSlip: 0.3
   spinRecovery: 0.7
   allowedSlipAngle: 12
+  gamepadEnabled: 1
+  gamepadSteerDeadzone: 0
+  gamepadSteerCurve: 1.3
+  gamepadTriggerDeadzone: 0.05
+  gamepadVibration: 1
+  gamepadVibrationStrength: 0.6
 --- !u!65 &870197943
 BoxCollider:
   m_ObjectHideFlags: 0
@@ -21703,6 +21717,12 @@ MonoBehaviour:
   tractionControlSlip: 0.3
   spinRecovery: 0.7
   allowedSlipAngle: 12
+  gamepadEnabled: 1
+  gamepadSteerDeadzone: 0
+  gamepadSteerCurve: 1.3
+  gamepadTriggerDeadzone: 0.05
+  gamepadVibration: 1
+  gamepadVibrationStrength: 0.6
 --- !u!1 &1213460393
 GameObject:
   m_ObjectHideFlags: 0

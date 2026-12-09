@@ -219,6 +219,11 @@ public sealed class ArcadeCarController : MonoBehaviour
         ApplyCenterOfMass();
         EnsurePitchInertia();
         ConfigureWheelsForStability();
+        // Escudo entre coches: evita que al chocar se monten uno encima del otro y salgan volando.
+        if (GetComponent<CarCollisionShield>() == null)
+        {
+            gameObject.AddComponent<CarCollisionShield>();
+        }
     }
 
     // Sube la inercia de cabeceo (girar alrededor del eje que va de rueda izquierda a derecha) si es demasiado baja.
@@ -427,8 +432,9 @@ public sealed class ArcadeCarController : MonoBehaviour
             }
         }
 
-        float low = Mathf.Max(impactRumble, Mathf.Clamp01(SurfaceRoughness * 1.5f), locked * 0.5f);
-        float high = Mathf.Max(slide * 0.7f, spin * 0.5f, locked * 0.6f);
+        // Valores suaves: la grava y los derrapes solo cosquillean; los golpes se notan más.
+        float low = Mathf.Max(impactRumble * 0.8f, Mathf.Clamp01(SurfaceRoughness * 0.6f), locked * 0.3f);
+        float high = Mathf.Max(slide * 0.4f, spin * 0.3f, locked * 0.35f);
         if (pitStopHeld || raceStartHeld)
         {
             low = 0f;

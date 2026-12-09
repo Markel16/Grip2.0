@@ -36,6 +36,11 @@ public sealed class PauseMenu : MonoBehaviour
 
     private void OnDestroy()
     {
+        if (root != null)
+        {
+            Destroy(root);
+        }
+
         // Si se cambia de escena con el juego en pausa, el tiempo y el sonido no se pueden quedar parados.
         if (IsPaused)
         {
@@ -138,8 +143,8 @@ public sealed class PauseMenu : MonoBehaviour
 
     private void BuildInterface()
     {
+        // Objeto propio en la raíz de la escena: si colgara del HUD, se ocultaría con él durante el semáforo.
         root = new GameObject("MenuPausa", typeof(RectTransform));
-        root.transform.SetParent(transform, false);
         Canvas canvas = root.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
         canvas.sortingOrder = 100;
