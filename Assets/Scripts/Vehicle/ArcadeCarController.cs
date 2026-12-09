@@ -132,6 +132,9 @@ public sealed class ArcadeCarController : MonoBehaviour
     [SerializeField, Min(0.5f)] private float steerSpeed = 5f;
     [Tooltip("Lo rápido que vuelve el volante al centro o cambia de lado.")]
     [SerializeField, Min(0.5f)] private float steerReturnSpeed = 8f;
+    [Tooltip("Suavidad del volante (segundos): el volante arranca despacio, coge velocidad y se asienta al llegar, "
+        + "en vez de moverse a ritmo fijo. 0 = como antes (lineal). Más alto = más progresivo pero responde más tarde.")]
+    [SerializeField, Range(0f, 0.3f)] private float steerSmoothing = 0.04f;
     [Tooltip("Empuje extra al acelerar (m/s²) con el coche despacio; se reduce hasta 0 a la velocidad máxima. "
         + "Hace que salga disparado de las curvas sin que patinen las ruedas.")]
     [SerializeField, Min(0f)] private float launchBoostAcceleration = 5f;
@@ -170,6 +173,7 @@ public sealed class ArcadeCarController : MonoBehaviour
     private float powerSlideTimer;
     private float powerSlideDirection = 1f;
     private float smoothedSteering;
+    private float steeringVelocity;
     private float throttleReleasedSeconds;
     private float powerSlideCooldown;
     private float currentDrift;
@@ -535,13 +539,25 @@ public sealed class ArcadeCarController : MonoBehaviour
         if (externalInputMode)
         {
             smoothedSteering = steeringInput;
+            steeringVelocity = 0f;
         }
         else
         {
             bool turningFurther = Mathf.Abs(steeringInput) > Mathf.Abs(smoothedSteering)
                 && (Mathf.Abs(smoothedSteering) < 0.01f || Mathf.Sign(steeringInput) == Mathf.Sign(smoothedSteering));
             float steerRate = turningFurther ? steerSpeed * Mathf.Lerp(1f, 0.7f, speedFactor) : steerReturnSpeed;
-            smoothedSteering = Mathf.MoveTowards(smoothedSteering, steeringInput, steerRate * Time.fixedDeltaTime);
+            if (steerSmoothing > 0f)
+            {
+                // Progresivo: arranca suave, acelera y frena al llegar (como girar un volante de verdad).
+                // A más velocidad, algo más suave todavía. Nunca más rápido que steerRate.
+                float smoothTime = steerSmoothing * (turningFurther ? Mathf.Lerp(1f, 1.4f, speedFactor) : 0.7f);
+                smoothedSteering = Mathf.SmoothDamp(smoothedSteering, steeringInput, ref steeringVelocity,
+                    smoothTime, steerRate, Time.fixedDeltaTime);
+            }
+            else
+            {
+                smoothedSteering = Mathf.MoveTowards(smoothedSteering, steeringInput, steerRate * Time.fixedDeltaTime);
+            }
         }
 
         float steerAngle = smoothedSteering

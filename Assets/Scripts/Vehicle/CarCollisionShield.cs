@@ -2,20 +2,33 @@ using System.Collections.Generic;
 using UnityEngine;
 
 // "Escudo" entre coches: los coches no chocan físicamente entre ellos (eso hacía que se montaran uno encima del otro
-// y salieran disparados). En su lugar, cada coche tiene una cápsula horizontal que se calcula sola a partir de sus
-// mallas visibles, y cuando dos cápsulas se tocan se empujan con un rebote controlado, solo en horizontal.
-// ArcadeCarController lo añade solo a todos los coches. Desactivar el componente devuelve los choques normales.
+// y salieran disparados). En su lugar, cada coche lleva la silueta de su malla vista desde arriba, cortada en franjas
+// a lo largo del coche ("lamas" redondeadas). Así las ruedas son anchas y el chasis entre ellas estrecho, y el morro
+// de otro coche puede meterse en ese hueco. Cuando dos siluetas se tocan se empujan con un rebote controlado,
+// solo en horizontal. ArcadeCarController lo añade solo a todos los coches. Desactivarlo devuelve los choques normales.
 [DisallowMultipleComponent]
 public sealed class CarCollisionShield : MonoBehaviour
 {
+    private struct Slat
+    {
+        public Vector3 localA;
+        public Vector3 localB;
+        public float radius;
+        public Vector3 worldA;
+        public Vector3 worldB;
+    }
+
     private static readonly List<CarCollisionShield> Shields = new List<CarCollisionShield>();
     private static readonly Dictionary<long, float> BounceTargets = new Dictionary<long, float>();
     private static float lastSolvedTime = -1f;
+    private static int nextShieldId;
 
     [Header("Forma (se calcula sola con las mallas del coche)")]
+    [Tooltip("Largo de cada franja de la silueta (metros). Más pequeño = más preciso.")]
+    [SerializeField, Range(0.1f, 1f)] private float sliceLength = 0.25f;
     [Tooltip("Margen extra alrededor de la malla, en metros.")]
-    [SerializeField, Range(-0.3f, 0.5f)] private float padding = 0.05f;
-    [Tooltip("Si se marca, se usa el tamaño manual en vez de medir las mallas.")]
+    [SerializeField, Range(-0.2f, 0.5f)] private float padding = 0.04f;
+    [Tooltip("Si se marca, se usa un tamaño manual (una sola cápsula) en vez de medir las mallas.")]
     [SerializeField] private bool useManualSize;
     [Tooltip("Largo y ancho del escudo (metros), solo con Use Manual Size.")]
     [SerializeField] private Vector2 manualLengthAndWidth = new Vector2(3.6f, 2f);
@@ -34,18 +47,17 @@ public sealed class CarCollisionShield : MonoBehaviour
     [Tooltip("Cambio de velocidad máximo por paso de física (m/s). El rebote se reparte en varios pasos para que no dé un tirón seco.")]
     [SerializeField, Min(0.5f)] private float maximumBumpPerStep = 3f;
 
-    private static int nextShieldId;
+    private readonly List<Slat> slats = new List<Slat>();
     private int shieldId;
     private Rigidbody body;
     private Collider[] colliders = System.Array.Empty<Collider>();
-    // Cápsula en el espacio local del Rigidbody: segmento de A a B y radio.
-    private Vector3 localPointA;
-    private Vector3 localPointB;
-    private float radius = 1f;
+    private Vector3 localCenter;
+    private float boundingRadius;
+    private Vector3 worldCenter;
+    private bool measuredFromTriangles;
 
-    public float Radius => radius;
-    public Vector3 LocalPointA => localPointA;
-    public Vector3 LocalPointB => localPointB;
+    public int SlatCount => slats.Count;
+    public bool MeasuredFromTriangles => measuredFromTriangles;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics()
@@ -93,39 +105,47 @@ public sealed class CarCollisionShield : MonoBehaviour
         }
     }
 
+    // ---------- Forma ----------
+
     // Vuelve a medir el escudo (por ejemplo si se cambia el modelo del coche en juego).
     public void RecalculateShape()
     {
-        Transform reference = body != null ? body.transform : transform;
-        Vector3 min;
-        Vector3 max;
-        if (useManualSize || !TryMeasureMeshes(reference, out min, out max))
+        slats.Clear();
+        Transform reference = ReferenceTransform;
+        List<Vector2> triangles = useManualSize ? null : CollectFootprintTriangles(reference, out measuredFromTriangles);
+        if (triangles == null || triangles.Count < 3 || !BuildSlats(triangles))
         {
-            Vector3 half = new Vector3(manualLengthAndWidth.y, 1f, manualLengthAndWidth.x) * 0.5f;
-            min = -half;
-            max = half;
+            measuredFromTriangles = false;
+            BuildManualCapsule();
         }
 
-        min -= new Vector3(padding, 0f, padding);
-        max += new Vector3(padding, 0f, padding);
-        Vector3 center = (min + max) * 0.5f;
-        Vector3 size = max - min;
+        // Círculo que envuelve todo, para descartar rápido los coches lejanos.
+        Vector3 min = Vector3.one * float.MaxValue;
+        Vector3 max = Vector3.one * float.MinValue;
+        foreach (Slat slat in slats)
+        {
+            min = Vector3.Min(min, Vector3.Min(slat.localA, slat.localB));
+            max = Vector3.Max(max, Vector3.Max(slat.localA, slat.localB));
+        }
 
-        // La cápsula va a lo largo del lado más largo, sea X o Z (así vale aunque el modelo esté girado).
-        bool alongZ = size.z >= size.x;
-        float length = alongZ ? size.z : size.x;
-        radius = Mathf.Max(0.1f, (alongZ ? size.x : size.z) * 0.5f);
-        float halfSegment = Mathf.Max(0f, length * 0.5f - radius);
-        Vector3 axis = alongZ ? Vector3.forward : Vector3.right;
-        localPointA = center - axis * halfSegment;
-        localPointB = center + axis * halfSegment;
+        localCenter = (min + max) * 0.5f;
+        boundingRadius = 0f;
+        foreach (Slat slat in slats)
+        {
+            boundingRadius = Mathf.Max(boundingRadius,
+                Vector3.Distance(slat.localA, localCenter) + slat.radius,
+                Vector3.Distance(slat.localB, localCenter) + slat.radius);
+        }
     }
 
-    private bool TryMeasureMeshes(Transform reference, out Vector3 min, out Vector3 max)
+    private Transform ReferenceTransform => body != null ? body.transform : transform;
+
+    // Triángulos de todas las mallas visibles, vistos desde arriba (x, z) en el espacio del coche.
+    // Si una malla no se puede leer (Read/Write desactivado en el modelo), se usa la caja de esa pieza.
+    private List<Vector2> CollectFootprintTriangles(Transform reference, out bool allFromTriangles)
     {
-        min = Vector3.one * float.MaxValue;
-        max = Vector3.one * float.MinValue;
-        bool found = false;
+        List<Vector2> result = new List<Vector2>();
+        allFromTriangles = true;
         foreach (Renderer renderer in GetComponentsInChildren<Renderer>())
         {
             if (!renderer.enabled || !(renderer is MeshRenderer || renderer is SkinnedMeshRenderer))
@@ -133,32 +153,174 @@ public sealed class CarCollisionShield : MonoBehaviour
                 continue;
             }
 
-            Bounds meshBounds = renderer.localBounds;
-            if (renderer is MeshRenderer)
+            Mesh mesh = renderer is SkinnedMeshRenderer skinned
+                ? skinned.sharedMesh
+                : renderer.GetComponent<MeshFilter>() != null ? renderer.GetComponent<MeshFilter>().sharedMesh : null;
+            if (mesh == null)
             {
-                MeshFilter filter = renderer.GetComponent<MeshFilter>();
-                if (filter == null || filter.sharedMesh == null)
-                {
-                    continue;
-                }
-
-                meshBounds = filter.sharedMesh.bounds;
+                continue;
             }
 
-            // Las 8 esquinas de la malla, pasadas al espacio del coche.
-            for (int i = 0; i < 8; i++)
+            Matrix4x4 toCar = reference.worldToLocalMatrix * renderer.transform.localToWorldMatrix;
+            if (mesh.isReadable)
             {
-                Vector3 corner = meshBounds.center + Vector3.Scale(meshBounds.extents,
-                    new Vector3((i & 1) == 0 ? -1f : 1f, (i & 2) == 0 ? -1f : 1f, (i & 4) == 0 ? -1f : 1f));
-                Vector3 local = reference.InverseTransformPoint(renderer.transform.TransformPoint(corner));
-                min = Vector3.Min(min, local);
-                max = Vector3.Max(max, local);
-                found = true;
+                Vector3[] vertices = mesh.vertices;
+                int[] indices = mesh.triangles;
+                for (int i = 0; i + 2 < indices.Length; i += 3)
+                {
+                    result.Add(Flat2(toCar.MultiplyPoint3x4(vertices[indices[i]])));
+                    result.Add(Flat2(toCar.MultiplyPoint3x4(vertices[indices[i + 1]])));
+                    result.Add(Flat2(toCar.MultiplyPoint3x4(vertices[indices[i + 2]])));
+                }
+            }
+            else
+            {
+                allFromTriangles = false;
+                Bounds bounds = mesh.bounds;
+                Vector2[] corners = new Vector2[4];
+                for (int i = 0; i < 4; i++)
+                {
+                    Vector3 corner = bounds.center + Vector3.Scale(bounds.extents,
+                        new Vector3((i & 1) == 0 ? -1f : 1f, 0f, (i & 2) == 0 ? -1f : 1f));
+                    corners[i] = Flat2(toCar.MultiplyPoint3x4(corner));
+                }
+
+                result.Add(corners[0]); result.Add(corners[1]); result.Add(corners[3]);
+                result.Add(corners[0]); result.Add(corners[3]); result.Add(corners[2]);
             }
         }
 
-        return found;
+        return result;
     }
+
+    // Corta la silueta en franjas a lo largo del coche y guarda, en cada una, de dónde a dónde llega de ancho.
+    private bool BuildSlats(List<Vector2> triangles)
+    {
+        Vector2 min = Vector2.one * float.MaxValue;
+        Vector2 max = Vector2.one * float.MinValue;
+        foreach (Vector2 point in triangles)
+        {
+            min = Vector2.Min(min, point);
+            max = Vector2.Max(max, point);
+        }
+
+        // Las franjas van a lo largo del lado más largo (así vale aunque el modelo esté girado).
+        bool alongZ = max.y - min.y >= max.x - min.x;
+        float uMin = alongZ ? min.y : min.x;
+        float length = alongZ ? max.y - min.y : max.x - min.x;
+        if (length < 0.05f)
+        {
+            return false;
+        }
+
+        int count = Mathf.Clamp(Mathf.CeilToInt(length / Mathf.Max(0.05f, sliceLength)), 3, 40);
+        float step = length / count;
+        float[] wMin = new float[count];
+        float[] wMax = new float[count];
+        for (int i = 0; i < count; i++)
+        {
+            wMin[i] = float.MaxValue;
+            wMax[i] = float.MinValue;
+        }
+
+        for (int t = 0; t + 2 < triangles.Count; t += 3)
+        {
+            Vector2 p0 = ToUW(triangles[t], alongZ);
+            Vector2 p1 = ToUW(triangles[t + 1], alongZ);
+            Vector2 p2 = ToUW(triangles[t + 2], alongZ);
+            float triMin = Mathf.Min(p0.x, Mathf.Min(p1.x, p2.x));
+            float triMax = Mathf.Max(p0.x, Mathf.Max(p1.x, p2.x));
+            int first = Mathf.Clamp(Mathf.FloorToInt((triMin - uMin) / step), 0, count - 1);
+            int last = Mathf.Clamp(Mathf.FloorToInt((triMax - uMin) / step), 0, count - 1);
+            for (int s = first; s <= last; s++)
+            {
+                float s0 = uMin + s * step;
+                float s1 = s0 + step;
+                AddClippedRange(p0, p1, p2, s0, s1, ref wMin[s], ref wMax[s]);
+            }
+        }
+
+        float radius = step * 0.5f + padding;
+        for (int s = 0; s < count; s++)
+        {
+            if (wMin[s] > wMax[s])
+            {
+                continue;
+            }
+
+            float u = uMin + (s + 0.5f) * step;
+            // Los extremos redondeados de la lama caen justo en el borde de la malla (más el margen).
+            float from = wMin[s] + step * 0.5f;
+            float to = wMax[s] - step * 0.5f;
+            if (from > to)
+            {
+                from = to = (wMin[s] + wMax[s]) * 0.5f;
+            }
+
+            slats.Add(new Slat
+            {
+                localA = FromUW(u, from, alongZ),
+                localB = FromUW(u, to, alongZ),
+                radius = radius
+            });
+        }
+
+        return slats.Count > 0;
+    }
+
+    // Ancho del trozo de triángulo que cae dentro de la franja [s0, s1].
+    private static void AddClippedRange(Vector2 p0, Vector2 p1, Vector2 p2, float s0, float s1, ref float wMin, ref float wMax)
+    {
+        AddPointIfInside(p0, s0, s1, ref wMin, ref wMax);
+        AddPointIfInside(p1, s0, s1, ref wMin, ref wMax);
+        AddPointIfInside(p2, s0, s1, ref wMin, ref wMax);
+        AddEdgeCrossings(p0, p1, s0, s1, ref wMin, ref wMax);
+        AddEdgeCrossings(p1, p2, s0, s1, ref wMin, ref wMax);
+        AddEdgeCrossings(p2, p0, s0, s1, ref wMin, ref wMax);
+    }
+
+    private static void AddPointIfInside(Vector2 p, float s0, float s1, ref float wMin, ref float wMax)
+    {
+        if (p.x >= s0 && p.x <= s1)
+        {
+            wMin = Mathf.Min(wMin, p.y);
+            wMax = Mathf.Max(wMax, p.y);
+        }
+    }
+
+    private static void AddEdgeCrossings(Vector2 a, Vector2 b, float s0, float s1, ref float wMin, ref float wMax)
+    {
+        if (Mathf.Approximately(a.x, b.x))
+        {
+            return;
+        }
+
+        foreach (float cut in new[] { s0, s1 })
+        {
+            float t = (cut - a.x) / (b.x - a.x);
+            if (t >= 0f && t <= 1f)
+            {
+                float w = Mathf.Lerp(a.y, b.y, t);
+                wMin = Mathf.Min(wMin, w);
+                wMax = Mathf.Max(wMax, w);
+            }
+        }
+    }
+
+    private void BuildManualCapsule()
+    {
+        float length = Mathf.Max(0.2f, manualLengthAndWidth.x) + padding * 2f;
+        float width = Mathf.Max(0.2f, manualLengthAndWidth.y) + padding * 2f;
+        float radius = width * 0.5f;
+        float half = Mathf.Max(0f, length * 0.5f - radius);
+        slats.Add(new Slat { localA = new Vector3(0f, 0f, -half), localB = new Vector3(0f, 0f, half), radius = radius });
+    }
+
+    private static Vector2 Flat2(Vector3 value) => new Vector2(value.x, value.z);
+    private static Vector2 ToUW(Vector2 xz, bool alongZ) => alongZ ? new Vector2(xz.y, xz.x) : xz;
+    private static Vector3 FromUW(float u, float w, bool alongZ) => alongZ ? new Vector3(w, 0f, u) : new Vector3(u, 0f, w);
+
+    // ---------- Choques ----------
 
     private void SetCollisionsIgnored(CarCollisionShield other, bool ignore)
     {
@@ -179,6 +341,30 @@ public sealed class CarCollisionShield : MonoBehaviour
         }
     }
 
+    private void UpdateWorldShape()
+    {
+        Transform reference = ReferenceTransform;
+        Matrix4x4 toWorld = body != null
+            ? Matrix4x4.TRS(body.position, body.rotation, reference.lossyScale)
+            : reference.localToWorldMatrix;
+        worldCenter = Flat(toWorld.MultiplyPoint3x4(localCenter));
+        for (int i = 0; i < slats.Count; i++)
+        {
+            Slat slat = slats[i];
+            slat.worldA = Flat(toWorld.MultiplyPoint3x4(slat.localA));
+            slat.worldB = Flat(toWorld.MultiplyPoint3x4(slat.localB));
+            slats[i] = slat;
+        }
+    }
+
+    // Distancia entre las dos siluetas (negativa si se meten una en otra). Útil para depurar.
+    public float GapTo(CarCollisionShield other)
+    {
+        UpdateWorldShape();
+        other.UpdateWorldShape();
+        return Closest(this, other, out _, out _, out _, out _);
+    }
+
     private void FixedUpdate()
     {
         // Todas las parejas se resuelven una vez por paso de física, desde el primer escudo que llegue.
@@ -188,6 +374,11 @@ public sealed class CarCollisionShield : MonoBehaviour
         }
 
         lastSolvedTime = Time.fixedTime;
+        foreach (CarCollisionShield shield in Shields)
+        {
+            shield.UpdateWorldShape();
+        }
+
         for (int i = 0; i < Shields.Count; i++)
         {
             for (int j = i + 1; j < Shields.Count; j++)
@@ -197,46 +388,68 @@ public sealed class CarCollisionShield : MonoBehaviour
         }
     }
 
+    // Busca las dos lamas más metidas una en otra (o las más cercanas). Devuelve la distancia libre entre ellas.
+    private static float Closest(CarCollisionShield a, CarCollisionShield b,
+        out Vector3 onA, out Vector3 onB, out float radiusA, out float radiusB)
+    {
+        float bestGap = float.MaxValue;
+        onA = onB = Vector3.zero;
+        radiusA = radiusB = 0f;
+        foreach (Slat slatA in a.slats)
+        {
+            foreach (Slat slatB in b.slats)
+            {
+                ClosestPointsOnSegments(slatA.worldA, slatA.worldB, slatB.worldA, slatB.worldB, out Vector3 pa, out Vector3 pb);
+                float gap = (pb - pa).magnitude - slatA.radius - slatB.radius;
+                if (gap < bestGap)
+                {
+                    bestGap = gap;
+                    onA = pa;
+                    onB = pb;
+                    radiusA = slatA.radius;
+                    radiusB = slatB.radius;
+                }
+            }
+        }
+
+        return bestGap;
+    }
+
     private static void Solve(CarCollisionShield a, CarCollisionShield b)
     {
         Rigidbody bodyA = a.body;
         Rigidbody bodyB = b.body;
-        if (bodyA == null || bodyB == null || bodyA == bodyB)
+        if (bodyA == null || bodyB == null || bodyA == bodyB || a.slats.Count == 0 || b.slats.Count == 0)
         {
             return;
         }
 
-        // Todo en el plano horizontal: el escudo nunca empuja hacia arriba ni hacia abajo.
-        Vector3 a0 = Flat(bodyA.transform.TransformPoint(a.localPointA));
-        Vector3 a1 = Flat(bodyA.transform.TransformPoint(a.localPointB));
-        Vector3 b0 = Flat(bodyB.transform.TransformPoint(b.localPointA));
-        Vector3 b1 = Flat(bodyB.transform.TransformPoint(b.localPointB));
-        float reach = a.radius + b.radius;
         // Hasta este margen antes de tocarse ya se mira si se acercan, para empezar a frenar el golpe un instante antes.
         const float lookAhead = 0.8f;
 
-        // Descarte rápido por distancia entre centros.
-        Vector3 centerDelta = (b0 + b1) * 0.5f - (a0 + a1) * 0.5f;
-        float maxReach = reach + lookAhead + (a0 - a1).magnitude * 0.5f + (b0 - b1).magnitude * 0.5f;
+        // Descarte rápido con los círculos que envuelven cada coche.
+        Vector3 centerDelta = b.worldCenter - a.worldCenter;
+        float maxReach = a.boundingRadius + b.boundingRadius + lookAhead;
         if (centerDelta.sqrMagnitude > maxReach * maxReach)
         {
             BounceTargets.Remove(PairKey(a, b));
             return;
         }
 
-        ClosestPointsOnSegments(a0, a1, b0, b1, out Vector3 onA, out Vector3 onB);
-        Vector3 delta = onB - onA;
-        float distance = delta.magnitude;
-        if (distance >= reach + lookAhead)
+        // Todo en el plano horizontal: el escudo nunca empuja hacia arriba ni hacia abajo.
+        float gap = Closest(a, b, out Vector3 onA, out Vector3 onB, out float radiusA, out float radiusB);
+        if (gap >= lookAhead)
         {
             BounceTargets.Remove(PairKey(a, b));
             return;
         }
 
+        Vector3 delta = onB - onA;
+        float distance = delta.magnitude;
         Vector3 normal = distance > 0.001f ? delta / distance
             : (centerDelta.sqrMagnitude > 0.0001f ? centerDelta.normalized : Flat(bodyA.transform.right).normalized);
-        float penetration = reach - distance;
-        Vector3 contact = (onA + normal * a.radius + onB - normal * b.radius) * 0.5f;
+        float penetration = -gap;
+        Vector3 contact = (onA + normal * radiusA + onB - normal * radiusB) * 0.5f;
         contact.y = (bodyA.worldCenterOfMass.y + bodyB.worldCenterOfMass.y) * 0.5f;
 
         float inverseMassA = bodyA.isKinematic ? 0f : 1f / bodyA.mass;
@@ -395,36 +608,32 @@ public sealed class CarCollisionShield : MonoBehaviour
         c2 = p2 + d2 * t;
     }
 
+    // En la vista de Escena, al seleccionar el coche se ve la silueta del escudo en azul.
     private void OnDrawGizmosSelected()
     {
-        Transform reference = body != null ? body.transform : transform;
         if (!Application.isPlaying)
         {
             body = GetComponentInParent<Rigidbody>();
-            reference = body != null ? body.transform : transform;
             RecalculateShape();
         }
 
+        // Cada lama: un rectángulo con las puntas en pico (aproxima sus extremos redondeados).
+        Transform reference = ReferenceTransform;
         Gizmos.color = new Color(0.2f, 0.8f, 1f, 0.9f);
-        Vector3 a = reference.TransformPoint(localPointA);
-        Vector3 b = reference.TransformPoint(localPointB);
-        Vector3 side = Vector3.Cross(Vector3.up, (b - a).sqrMagnitude > 1e-6f ? (b - a).normalized : reference.forward) * radius;
-        Gizmos.DrawLine(a + side, b + side);
-        Gizmos.DrawLine(a - side, b - side);
-        DrawCircle(a, radius);
-        DrawCircle(b, radius);
-    }
-
-    private static void DrawCircle(Vector3 center, float circleRadius)
-    {
-        const int segments = 24;
-        Vector3 previous = center + new Vector3(circleRadius, 0f, 0f);
-        for (int i = 1; i <= segments; i++)
+        foreach (Slat slat in slats)
         {
-            float angle = i * Mathf.PI * 2f / segments;
-            Vector3 next = center + new Vector3(Mathf.Cos(angle) * circleRadius, 0f, Mathf.Sin(angle) * circleRadius);
-            Gizmos.DrawLine(previous, next);
-            previous = next;
+            Vector3 a = reference.TransformPoint(slat.localA);
+            Vector3 b = reference.TransformPoint(slat.localB);
+            Vector3 along = (b - a).sqrMagnitude > 1e-6f ? (b - a).normalized : reference.right;
+            Vector3 side = Vector3.Cross(Vector3.up, along) * slat.radius;
+            Vector3 tipA = a - along * slat.radius;
+            Vector3 tipB = b + along * slat.radius;
+            Gizmos.DrawLine(a + side, b + side);
+            Gizmos.DrawLine(a - side, b - side);
+            Gizmos.DrawLine(tipA, a + side);
+            Gizmos.DrawLine(tipA, a - side);
+            Gizmos.DrawLine(tipB, b + side);
+            Gizmos.DrawLine(tipB, b - side);
         }
     }
 }
