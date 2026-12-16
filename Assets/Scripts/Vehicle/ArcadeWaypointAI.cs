@@ -70,6 +70,14 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     [Tooltip("Segundos que se adelanta a dónde va a estar de lado el otro coche (si hace eses o cambia de carril).")]
     [SerializeField, Range(0f, 1f)] private float lateralPredictionSeconds = 0.4f;
 
+    [Header("Boxes")]
+    [Tooltip("Velocidad máxima (km/h) dentro del pit lane.")]
+    [SerializeField, Min(10f)] private float pitLaneSpeedKph = 35f;
+    [Tooltip("Metros antes de la entrada de boxes, en la dirección del pit lane, por los que pasa para entrar recto.")]
+    [SerializeField, Min(0f)] private float pitApproachDistance = 8f;
+    [Tooltip("Frenada (m/s²) con la que calcula cuándo empezar a frenar para entrar en boxes.")]
+    [SerializeField, Min(1f)] private float pitBrakingDecel = 5f;
+
     [Header("Recovery")]
     [SerializeField, Min(0.1f)] private float stuckSeconds = 1.5f;
     [SerializeField, Min(0.1f)] private float reverseSeconds = 1.2f;
@@ -84,6 +92,10 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     private bool pitStopHeld;
     private bool approachingPitEntry;
     private Transform pitTarget;
+    private bool pitApproachPointReached;
+    private bool leavingPitLane;
+    private Vector3 pitLaneDirection = Vector3.forward;
+    private Vector3 pitLaneLeaveStart;
     private PitStopManager pitStopManager;
     private ArcadeCarController[] otherCars = System.Array.Empty<ArcadeCarController>();
     private int lineIndex;
@@ -283,7 +295,11 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             return;
         }
 
-        if (pitTarget != null)
+        if (leavingPitLane)
+        {
+            DriveOutOfPitLane();
+        }
+        else if (pitTarget != null)
         {
             // Camino de boxes: por la trazada hasta tener la entrada cerca y por delante; solo entonces se va directo a ella.
             if (approachingPitEntry && UsesRacingLine && !IsPitEntryClose())
@@ -357,6 +373,12 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         float paceNoise = (Mathf.PerlinNoise(Time.time * 0.05f, paceSeed) * 2f - 1f) * paceVariation;
         float paceFactor = Mathf.Lerp(slowestPaceFactor, 1f, effectiveDifficulty) * racingSpeedMultiplier * (1f + paceNoise);
         float targetSpeedKph = Mathf.Min(lineSpeedKph * paceFactor, trafficSpeedCapKph);
+        if (pitTarget != null && approachingPitEntry)
+        {
+            // Va a boxes: frena con tiempo para llegar a la entrada a la velocidad del pit lane.
+            targetSpeedKph = Mathf.Min(targetSpeedKph, PitApproachSpeedCapKph());
+        }
+
         ApplyDrive(PurePursuitSteering(target), targetSpeedKph);
     }
 
@@ -445,7 +467,7 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
 
         foreach (ArcadeCarController other in otherCars)
         {
-            if (other == null || !other.isActiveAndEnabled)
+            if (other == null || !other.isActiveAndEnabled || CarGhost.IsGhost(other))
             {
                 continue;
             }
@@ -615,11 +637,38 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
 
     private void DriveToPitTarget()
     {
-        Vector3 directionToTarget = pitTarget.position - transform.position;
-        directionToTarget.y = 0f;
-        if (directionToTarget.sqrMagnitude > waypointReachDistance * waypointReachDistance)
+        Vector3 position = transform.position;
+        Vector3 goal = pitTarget.position;
+        if (approachingPitEntry && !pitApproachPointReached)
         {
-            DriveTowards(directionToTarget);
+            // Primero a un punto antes de la entrada, alineado con el pit lane, para entrar recto y no cortar contra la valla.
+            Vector3 approachPoint = GetPitApproachPoint();
+            Vector3 toApproach = approachPoint - position;
+            toApproach.y = 0f;
+            if (toApproach.magnitude < 4f || Vector3.Dot(toApproach, pitLaneDirection) < 0f)
+            {
+                pitApproachPointReached = true;
+            }
+            else
+            {
+                goal = approachPoint;
+            }
+        }
+
+        Vector3 directionToTarget = goal - position;
+        directionToTarget.y = 0f;
+        bool finalTarget = goal == pitTarget.position;
+        if (!finalTarget || directionToTarget.sqrMagnitude > waypointReachDistance * waypointReachDistance)
+        {
+            float speedCapKph = pitLaneSpeedKph;
+            if (approachingPitEntry && finalTarget)
+            {
+                // Llega a su box casi parado en vez de clavar los frenos a toda velocidad.
+                float metersToStop = Mathf.Max(0f, directionToTarget.magnitude - waypointReachDistance);
+                speedCapKph = Mathf.Min(speedCapKph, Mathf.Sqrt(2f * pitBrakingDecel * metersToStop) * 3.6f + 10f);
+            }
+
+            DriveTowards(directionToTarget, speedCapKph);
             return;
         }
 
@@ -642,39 +691,102 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         {
             pitTarget = null;
             needsLineReacquire = true;
-            RejoinTrackIfBlocked();
+            if (IsTrackBlockedFromHere())
+            {
+                // Entre el pit lane y la pista hay una valla: sigue recto por el pit lane hasta que se abra.
+                leavingPitLane = true;
+                pitLaneLeaveStart = position;
+            }
         }
     }
 
     private bool IsPitEntryClose()
     {
+        Vector3 forward = Flatten(carController.WorldForward);
         Vector3 toEntry = pitTarget.position - transform.position;
         toEntry.y = 0f;
-        return toEntry.magnitude < 30f && Vector3.Dot(Flatten(carController.WorldForward), toEntry.normalized) > 0.3f;
+        Vector3 toApproach = GetPitApproachPoint() - transform.position;
+        toApproach.y = 0f;
+        return (toEntry.magnitude < 30f && Vector3.Dot(forward, toEntry.normalized) > 0.3f)
+            || (toApproach.magnitude < 25f && Vector3.Dot(forward, toApproach.normalized) > 0.3f);
     }
 
-    // Al salir de boxes: si entre el coche y la trazada hay un muro (el pit lane no tiene salida a la pista),
-    // reaparece en la pista a su lado en vez de chocar contra el muro.
-    private void RejoinTrackIfBlocked()
+    // Punto antes de la entrada de boxes en la dirección del pit lane (de la entrada hacia la salida).
+    private Vector3 GetPitApproachPoint()
+    {
+        Transform exit = pitTarget.parent != null ? pitTarget.parent.Find("PitExitZone") : null;
+        if (exit != null && exit != pitTarget)
+        {
+            Vector3 lane = exit.position - pitTarget.position;
+            lane.y = 0f;
+            if (lane.sqrMagnitude > 1f)
+            {
+                pitLaneDirection = lane.normalized;
+            }
+        }
+
+        return pitTarget.position - pitLaneDirection * pitApproachDistance;
+    }
+
+    // Velocidad máxima para poder frenar hasta la del pit lane al llegar al punto de entrada.
+    private float PitApproachSpeedCapKph()
+    {
+        Vector3 toApproach = GetPitApproachPoint() - transform.position;
+        toApproach.y = 0f;
+        float meters = Mathf.Max(0f, toApproach.magnitude - 12f);
+        float pitSpeed = pitLaneSpeedKph / 3.6f;
+        return Mathf.Sqrt(pitSpeed * pitSpeed + 2f * pitBrakingDecel * meters) * 3.6f;
+    }
+
+    // Al salir de boxes con una valla entre el pit lane y la pista: avanza por el pit lane hasta tener vía libre.
+    // Si no la encuentra en 60 m, reaparece en la pista a su lado en vez de chocar contra la valla.
+    private void DriveOutOfPitLane()
+    {
+        if (!IsTrackBlockedFromHere())
+        {
+            leavingPitLane = false;
+            needsLineReacquire = true;
+            DriveRacingLine();
+            return;
+        }
+
+        if (FlatDistance(transform.position, pitLaneLeaveStart) > 60f)
+        {
+            leavingPitLane = false;
+            RacingLine line = reliableLine != null ? reliableLine : racingLine;
+            if (line != null && line.Count >= 3)
+            {
+                RespawnOnLine(line, line.FindClosestIndex(transform.position), "sale de boxes, pero el pit lane no tiene salida a la pista");
+            }
+
+            return;
+        }
+
+        DriveTowards(pitLaneDirection * 20f, pitLaneSpeedKph);
+    }
+
+    private bool IsTrackBlockedFromHere()
     {
         RacingLine line = reliableLine != null ? reliableLine : racingLine;
         if (line == null || line.Count < 3)
         {
-            return;
+            return false;
         }
 
         Vector3 from = transform.position + Vector3.up * 0.6f;
         int nearest = line.FindClosestIndex(transform.position);
-        Vector3 to = line.GetPoint(nearest) + Vector3.up * 0.6f;
+        // Hacia un punto algo por delante en la trazada, que es hacia donde va a ir.
+        Vector3 to = line.GetPointAhead(nearest, 10f) + Vector3.up * 0.6f;
         Vector3 path = to - from;
         foreach (RaycastHit hit in Physics.RaycastAll(from, path.normalized, path.magnitude, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
         {
-            if (hit.collider.attachedRigidbody == null)
+            if (hit.collider.attachedRigidbody == null && hit.normal.y < 0.6f)
             {
-                RespawnOnLine(line, nearest, "sale de boxes, pero el pit lane no tiene salida a la pista");
-                return;
+                return true;
             }
         }
+
+        return false;
     }
 
     private void DriveWaypoints()
@@ -704,7 +816,7 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         DriveTowards(directionToTarget);
     }
 
-    private void DriveTowards(Vector3 directionToTarget)
+    private void DriveTowards(Vector3 directionToTarget, float maxSpeedKph = float.MaxValue)
     {
         if (directionToTarget.sqrMagnitude < 0.001f)
         {
@@ -722,7 +834,7 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         float turnAmount = Mathf.Clamp01(Mathf.Abs(turnAngle) / 90f);
         float skillSpeedFactor = Mathf.Lerp(0.6f, 1f, effectiveDifficulty);
         float cornerSpeedFactor = Mathf.Lerp(1f, 1f - cornerSpeedReduction, turnAmount);
-        ApplyDrive(steering, cruiseSpeedKph * skillSpeedFactor * cornerSpeedFactor);
+        ApplyDrive(steering, Mathf.Min(maxSpeedKph, cruiseSpeedKph * skillSpeedFactor * cornerSpeedFactor));
     }
 
     private void ApplyDrive(float steering, float targetSpeedKph)
@@ -831,6 +943,16 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         stuckTimer = 0f;
         consecutiveStucks = 0;
         lostTimer = 0f;
+        // Si iba saliendo de boxes, ya está en la pista: se olvida de la salida (antes volvía hacia ella y se atascaba en bucle).
+        leavingPitLane = false;
+        pitApproachPointReached = false;
+        if (!approachingPitEntry)
+        {
+            pitTarget = null;
+        }
+
+        // Unos segundos de fantasma, para que nadie choque con él mientras arranca desde parado.
+        CarGhost.Begin(carController, 3f);
         RespawnCount++;
         Debug.Log($"'{name}' {reason}: reaparece en la trazada ({spawn}).", this);
     }
@@ -889,6 +1011,8 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         pitStopManager = manager;
         pitTarget = entry;
         approachingPitEntry = true;
+        pitApproachPointReached = false;
+        leavingPitLane = false;
         pitStopHeld = false;
     }
 
@@ -903,6 +1027,7 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     {
         pitTarget = exit;
         approachingPitEntry = false;
+        leavingPitLane = false;
     }
 
     private static Vector3 Flatten(Vector3 direction)

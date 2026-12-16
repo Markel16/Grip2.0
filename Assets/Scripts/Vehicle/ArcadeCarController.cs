@@ -1087,6 +1087,9 @@ public sealed class ArcadeCarController : MonoBehaviour
     // Mientras el semáforo de salida está encendido el coche no se mueve.
     public bool IsRaceStartHeld => raceStartHeld;
 
+    // Parado en su box durante el pit stop.
+    public bool IsPitStopHeld => pitStopHeld;
+
     // Alguna rueda toca el suelo.
     public bool AnyWheelOnGround => AnyWheelGrounded();
 

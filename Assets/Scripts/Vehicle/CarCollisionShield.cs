@@ -424,6 +424,13 @@ public sealed class CarCollisionShield : MonoBehaviour
             return;
         }
 
+        // Un coche en modo fantasma (acaba de volver a la pista) atraviesa a los demás.
+        if (CarGhost.IsGhost(bodyA) || CarGhost.IsGhost(bodyB))
+        {
+            BounceTargets.Remove(PairKey(a, b));
+            return;
+        }
+
         // Hasta este margen antes de tocarse ya se mira si se acercan, para empezar a frenar el golpe un instante antes.
         const float lookAhead = 0.8f;
 

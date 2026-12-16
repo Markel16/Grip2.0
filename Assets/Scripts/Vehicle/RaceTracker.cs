@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using UnityEngine;
 
 // Lleva la carrera de todos los coches (jugador e IA): vueltas, tiempos, posiciones y vuelta rápida.
-// Mide cuánto ha avanzado cada coche por la trazada fiable, así que una vuelta solo cuenta cuando se ha recorrido
+// Sigue a cada coche por la trazada fiable con puntos de control, así que una vuelta solo cuenta cuando se ha recorrido
 // el circuito entero: no cuenta al salir de la parrilla si está antes de la meta, ni pasando la meta marcha atrás,
-// y no depende de hacia dónde mire el trigger de meta. RaceHudController lo crea solo.
+// ni atajando, y no depende de hacia dónde mire el trigger de meta. RaceHudController lo crea solo.
 [DisallowMultipleComponent]
 public sealed class RaceTracker : MonoBehaviour
 {
@@ -14,8 +14,6 @@ public sealed class RaceTracker : MonoBehaviour
         public ArcadeCarController Car;
         public string Name;
         public bool IsPlayer;
-        // Metros recorridos por la trazada desde la salida (marcha atrás resta).
-        public float Distance;
         public int LapsCompleted;
         public float LapStartTime;
         public float LastLapTime = -1f;
@@ -25,20 +23,27 @@ public sealed class RaceTracker : MonoBehaviour
         public int Position;
 
         internal int lineIndex;
-        internal float firstLapDistance;
+        // Metros desde la meta por la trazada (0 = en la meta, casi la longitud del circuito = justo antes de llegar).
+        internal float along;
+        // Pasos por meta válidos (habiendo pasado antes por los tres puntos de control) y cuántos de ellos no son vuelta
+        // (el cruce desde la parrilla si la parrilla está justo antes de la meta).
+        internal int validCrossings;
+        internal int crossingOffset;
+        // Siguiente punto de control por el que tiene que pasar: 0, 1, 2 (al 25 %, 50 % y 75 % de la vuelta) o 3 = todos.
+        internal int nextCheckpoint;
         // Momento en que pasó por cada tramo de la carrera (para calcular las diferencias de tiempo).
         internal readonly Dictionary<int, float> sectorTimes = new Dictionary<int, float>();
         internal int lastSector = int.MinValue;
 
-        // Metros respecto al primer paso por meta (negativo antes de cruzarla). Es la misma referencia para todos los coches,
+        // Metros respecto al final de la primera vuelta (negativo antes). Es la misma referencia para todos los coches,
         // así que sirve para ordenarlos aunque salgan de sitios distintos de la parrilla.
-        public float Progress => Distance - firstLapDistance;
+        public float Progress { get; internal set; }
     }
 
     [Tooltip("Cada cuántos metros se apunta el paso de cada coche para calcular las diferencias de tiempo.")]
     [SerializeField, Min(1f)] private float sectorLength = 5f;
-    [Tooltip("Un coche que salta más que esto de un paso a otro (reaparecer, salir de boxes) no suma ese salto.")]
-    [SerializeField, Min(10f)] private float maximumJumpMeters = 80f;
+    [Tooltip("Más lejos que esto de la trazada (metros) se considera fuera de pista: no cuenta pasos por meta ni puntos de control.")]
+    [SerializeField, Min(5f)] private float onTrackDistance = 22f;
 
     private readonly List<Entry> entries = new List<Entry>();
     private readonly List<Entry> standings = new List<Entry>();
@@ -91,13 +96,9 @@ public sealed class RaceTracker : MonoBehaviour
                 Car = car,
                 IsPlayer = car == player,
                 Name = car == player ? playerName : ai != null ? ai.DriverName : car.name,
-                lineIndex = line.FindClosestIndex(car.transform.position),
             };
 
-            // Desde la parrilla hasta la meta. Si la parrilla está justo antes de la meta (como en la F1), ese primer
-            // cruce no es una vuelta: la primera vuelta termina en el cruce siguiente.
-            float toFinish = Mathf.Repeat((finishIndex - entry.lineIndex) * line.PointSpacing, trackLength);
-            entry.firstLapDistance = toFinish < trackLength * 0.25f ? toFinish + trackLength : toFinish;
+            PlaceOnGrid(entry);
             entries.Add(entry);
         }
 
@@ -116,13 +117,9 @@ public sealed class RaceTracker : MonoBehaviour
         foreach (Entry entry in entries)
         {
             entry.LapStartTime = now;
-            entry.Distance = 0f;
             entry.sectorTimes.Clear();
             entry.lastSector = int.MinValue;
-            if (entry.Car != null)
-            {
-                entry.lineIndex = line.FindClosestIndex(entry.Car.transform.position);
-            }
+            PlaceOnGrid(entry);
         }
     }
 
@@ -190,7 +187,7 @@ public sealed class RaceTracker : MonoBehaviour
                 continue;
             }
 
-            UpdateDistance(entry);
+            UpdateTrackPosition(entry);
 
             int sector = Mathf.FloorToInt((entry.Progress + trackLength * 2f) / sectorLength);
             while (entry.lastSector < sector)
@@ -199,7 +196,7 @@ public sealed class RaceTracker : MonoBehaviour
                 entry.sectorTimes[entry.lastSector] = now;
             }
 
-            int laps = entry.Progress >= 0f ? 1 + Mathf.FloorToInt(entry.Progress / trackLength) : 0;
+            int laps = entry.validCrossings - entry.crossingOffset;
             while (!entry.Finished && entry.LapsCompleted < laps)
             {
                 CompleteLap(entry, now);
@@ -209,24 +206,107 @@ public sealed class RaceTracker : MonoBehaviour
         RefreshStandings();
     }
 
-    private void UpdateDistance(Entry entry)
+    // Punto de partida de cada coche. Si la parrilla está justo antes de la meta (como en la F1), ese primer cruce
+    // no es una vuelta: la primera termina en el cruce siguiente. Si sale de más atrás, los puntos de control que
+    // ya ha dejado atrás cuentan como pasados.
+    private void PlaceOnGrid(Entry entry)
+    {
+        if (entry.Car == null)
+        {
+            return;
+        }
+
+        entry.lineIndex = line.FindClosestIndex(entry.Car.transform.position);
+        entry.along = AlongFromFinish(entry.lineIndex);
+        entry.validCrossings = 0;
+        if (entry.along > trackLength * 0.75f)
+        {
+            entry.nextCheckpoint = 3;
+            entry.crossingOffset = 1;
+        }
+        else
+        {
+            entry.nextCheckpoint = Mathf.Clamp(Mathf.FloorToInt(entry.along / (trackLength * 0.25f)), 0, 3);
+            entry.crossingOffset = 0;
+        }
+
+        UpdateProgress(entry);
+    }
+
+    // Vueltas con puntos de control, como en los juegos de carreras: una vuelta solo cuenta al cruzar la meta
+    // habiendo pasado antes, en orden, por el 25 %, el 50 % y el 75 % del circuito. Antes se sumaban los metros
+    // avanzados y, al salirse lejos de la pista, la búsqueda podía saltar a otra parte del circuito y sumar metros
+    // de más: la vuelta se daba por terminada a mitad de circuito (y salía como vuelta rápida).
+    private void UpdateTrackPosition(Entry entry)
     {
         Vector3 position = entry.Car.transform.position;
         int index = line.FindClosestIndex(position, entry.lineIndex, 4, 25);
-        Vector3 linePoint = line.GetPoint(index);
-        if (new Vector2(linePoint.x - position.x, linePoint.z - position.z).magnitude > 25f)
+        if (FlatDistance(line.GetPoint(index), position) > onTrackDistance)
         {
             // Lejos de donde estaba en la trazada (boxes, reaparecer): se busca en toda la trazada.
             index = line.FindClosestIndex(position);
         }
 
-        float delta = Mathf.Repeat((index - entry.lineIndex) * line.PointSpacing + trackLength * 0.5f, trackLength) - trackLength * 0.5f;
-        if (Mathf.Abs(delta) <= maximumJumpMeters)
+        entry.lineIndex = index;
+        if (FlatDistance(line.GetPoint(index), position) > onTrackDistance)
         {
-            entry.Distance += delta;
+            // Fuera de pista: no se cuenta nada hasta que vuelva cerca de la trazada.
+            return;
         }
 
-        entry.lineIndex = index;
+        float previous = entry.along;
+        float along = AlongFromFinish(index);
+        float quarter = trackLength * 0.25f;
+        if (previous > trackLength - quarter && along < quarter)
+        {
+            // Cruza la meta hacia delante: es vuelta solo si ha pasado por todos los puntos de control.
+            if (entry.nextCheckpoint >= 3)
+            {
+                entry.validCrossings++;
+            }
+
+            entry.nextCheckpoint = 0;
+        }
+        else if (previous < quarter && along > trackLength - quarter)
+        {
+            // Cruza la meta marcha atrás justo después de contar un paso: se descuenta y tendrá que volver a cruzarla.
+            if (entry.nextCheckpoint == 0 && entry.validCrossings > 0)
+            {
+                entry.validCrossings--;
+                entry.nextCheckpoint = 3;
+            }
+        }
+
+        while (entry.nextCheckpoint < 3)
+        {
+            float checkpointStart = quarter * (entry.nextCheckpoint + 1);
+            if (along >= checkpointStart && along < checkpointStart + quarter)
+            {
+                entry.nextCheckpoint++;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        entry.along = along;
+        UpdateProgress(entry);
+    }
+
+    private float AlongFromFinish(int index)
+    {
+        return Mathf.Repeat((index - finishIndex) * line.PointSpacing, trackLength);
+    }
+
+    private void UpdateProgress(Entry entry)
+    {
+        entry.Progress = (entry.validCrossings - entry.crossingOffset - 1) * trackLength + entry.along;
+    }
+
+    private static float FlatDistance(Vector3 a, Vector3 b)
+    {
+        return new Vector2(a.x - b.x, a.z - b.z).magnitude;
     }
 
     private void CompleteLap(Entry entry, float now)
@@ -287,7 +367,7 @@ public sealed class RaceTracker : MonoBehaviour
         }
     }
 
-    private static RacingLine FindReliableLine()
+    public static RacingLine FindReliableLine()
     {
         RacingLine fallback = null;
         foreach (SplineRacingLine splineLine in FindObjectsByType<SplineRacingLine>())

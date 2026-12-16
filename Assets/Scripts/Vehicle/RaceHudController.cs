@@ -67,6 +67,7 @@ public sealed class RaceHudController : MonoBehaviour
     private RaceTracker tracker;
     private RaceTracker.Entry playerEntry;
     private FastestLapPopup fastestLapPopup;
+    private Vector2 fittedNamePanelSize;
     private Color lastLapColor = Color.white;
     private readonly System.Collections.Generic.List<StandingsRow> rows = new System.Collections.Generic.List<StandingsRow>();
     private RectTransform rowsContainer;
@@ -192,6 +193,12 @@ public sealed class RaceHudController : MonoBehaviour
         playerEntry = tracker.GetEntry(playerCar);
         BuildStandingsRows();
 
+        // Botón para volver a la pista (R / Select).
+        if (playerCar != null && playerCar.GetComponent<PlayerTrackReset>() == null)
+        {
+            playerCar.gameObject.AddComponent<PlayerTrackReset>();
+        }
+
         if (!useStartLights)
         {
             raceStarted = true;
@@ -255,6 +262,12 @@ public sealed class RaceHudController : MonoBehaviour
     private void Update()
     {
         UpdateHudFade();
+
+        if (circuitNameText != null && circuitNameText.rectTransform.parent is RectTransform namePanel
+            && namePanel.rect.size != fittedNamePanelSize)
+        {
+            FitCircuitName();
+        }
 
         if (tracker != null && tracker.IsReady)
         {
@@ -492,15 +505,9 @@ public sealed class RaceHudController : MonoBehaviour
             RectTransform namePanel = nameRect.parent as RectTransform;
             if (namePanel != null)
             {
-                // Que ocupe todo su panel y quede centrado en altura.
-                nameRect.anchorMin = Vector2.zero;
-                nameRect.anchorMax = Vector2.one;
-                nameRect.offsetMin = new Vector2(14f, 0f);
-                nameRect.offsetMax = new Vector2(-10f, 0f);
-                nameRect.pivot = new Vector2(0.5f, 0.5f);
-                nameRect.localScale = Vector3.one;
                 circuitNameText.margin = Vector4.zero;
                 circuitNameText.alignment = TextAlignmentOptions.MidlineLeft;
+                FitCircuitName();
                 DarkenPanel(namePanel);
             }
         }
@@ -510,6 +517,32 @@ public sealed class RaceHudController : MonoBehaviour
             DarkenPanel(standingsPanel);
             BuildLapTimesBlock();
         }
+    }
+
+    // El nombre ocupa todo su panel, centrado en altura. El panel puede estar escalado (en la escena tiene escala Y 0,18):
+    // el texto lleva la escala inversa y el tamaño que el panel tiene en pantalla, para no salir aplastado.
+    // Se repite si cambia el tamaño del panel (otra resolución).
+    private void FitCircuitName()
+    {
+        RectTransform nameRect = circuitNameText != null ? circuitNameText.rectTransform : null;
+        RectTransform namePanel = nameRect != null ? nameRect.parent as RectTransform : null;
+        if (namePanel == null)
+        {
+            return;
+        }
+
+        Rect panelRect = namePanel.rect;
+        fittedNamePanelSize = panelRect.size;
+        Vector3 panelScale = namePanel.localScale;
+        float scaleX = Mathf.Abs(panelScale.x) > 0.001f ? panelScale.x : 1f;
+        float scaleY = Mathf.Abs(panelScale.y) > 0.001f ? panelScale.y : 1f;
+        nameRect.anchorMin = new Vector2(0.5f, 0.5f);
+        nameRect.anchorMax = new Vector2(0.5f, 0.5f);
+        nameRect.pivot = new Vector2(0.5f, 0.5f);
+        nameRect.localScale = new Vector3(1f / scaleX, 1f / scaleY, 1f);
+        nameRect.sizeDelta = new Vector2(Mathf.Max(10f, panelRect.width * scaleX - 26f), panelRect.height * scaleY);
+        // Un poco desplazado a la derecha: más margen a la izquierda (en unidades del panel).
+        nameRect.anchoredPosition = new Vector2(2f / scaleX, 0f);
     }
 
     private void DarkenPanel(RectTransform panel)
