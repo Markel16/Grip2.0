@@ -30,7 +30,8 @@ public sealed class WheelTireWear : MonoBehaviour
 
     public void SetSidewaysGripModifier(float modifier)
     {
-        modifier = Mathf.Clamp(modifier, 0.05f, 1f);
+        // Por debajo de 1 = derrape; por encima = agarre extra (Front/Rear Lateral Grip del ArcadeCarController).
+        modifier = Mathf.Clamp(modifier, 0.05f, 3f);
         if (Mathf.Approximately(modifier, sidewaysGripModifier))
         {
             return;

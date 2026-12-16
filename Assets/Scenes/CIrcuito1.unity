@@ -11591,6 +11591,7 @@ MonoBehaviour:
   minimumPitchInertia: 1
   steerSpeed: 5
   steerReturnSpeed: 8
+  steerSmoothing: 0.08
   launchBoostAcceleration: 5
   tractionControlSlip: 0.3
   spinRecovery: 0.7
@@ -18465,6 +18466,7 @@ MonoBehaviour:
   minimumPitchInertia: 1
   steerSpeed: 5
   steerReturnSpeed: 8
+  steerSmoothing: 0.08
   launchBoostAcceleration: 5
   tractionControlSlip: 0.3
   spinRecovery: 0.7
@@ -21670,7 +21672,7 @@ MonoBehaviour:
   brakeAction: {fileID: -2099379676528639254, guid: 052faaac586de48259a63d0c4782560b, type: 3}
   handbrakeAction: {fileID: -7471211009204490832, guid: 052faaac586de48259a63d0c4782560b, type: 3}
   maximumSteerAngle: 30
-  highSpeedSteeringFactor: 0.55
+  highSpeedSteeringFactor: 0.2
   maximumMotorTorque: 1200
   reverseTorqueMultiplier: 0.5
   maximumBrakeTorque: 2500
@@ -21711,18 +21713,19 @@ MonoBehaviour:
   wheelForcesAtCenterOfMass: 1
   minimumWheelDampingRate: 1
   minimumPitchInertia: 1
-  steerSpeed: 5
+  steerSpeed: 3
   steerReturnSpeed: 8
+  steerSmoothing: 0.08
   launchBoostAcceleration: 5
   tractionControlSlip: 0.3
   spinRecovery: 0.7
   allowedSlipAngle: 12
   gamepadEnabled: 1
-  gamepadSteerDeadzone: 0
-  gamepadSteerCurve: 1.3
+  gamepadSteerDeadzone: 0.1
+  gamepadSteerCurve: 1
   gamepadTriggerDeadzone: 0.05
   gamepadVibration: 1
-  gamepadVibrationStrength: 0.6
+  gamepadVibrationStrength: 0.4
 --- !u!1 &1213460393
 GameObject:
   m_ObjectHideFlags: 0

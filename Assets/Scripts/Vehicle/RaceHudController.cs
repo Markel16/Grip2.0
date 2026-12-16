@@ -52,8 +52,36 @@ public sealed class RaceHudController : MonoBehaviour
     public int CurrentLap => currentLap;
     public int TotalLaps => totalLaps;
 
+    // Devuelve el HUD que está funcionando. En las escenas hay un segundo RaceHudController desactivado;
+    // FindAnyObjectByType puede devolver ese según el orden de carga y entonces el HUD bueno no se entera de la salida.
+    public static RaceHudController FindActive()
+    {
+        RaceHudController fallback = null;
+        foreach (RaceHudController hud in FindObjectsByType<RaceHudController>())
+        {
+            if (hud.isActiveAndEnabled)
+            {
+                return hud;
+            }
+
+            if (fallback == null)
+            {
+                fallback = hud;
+            }
+        }
+
+        return fallback;
+    }
+
     private void Awake()
     {
+        // Awake se ejecuta aunque el componente esté desactivado: un HUD desactivado no debe crear
+        // un segundo velocímetro (se quedaba fijo en "0 km/h" encima del bueno) ni otro menú de pausa.
+        if (!enabled)
+        {
+            return;
+        }
+
         totalLaps = Mathf.Max(1, totalLaps);
         currentLap = Mathf.Clamp(currentLap, 1, totalLaps);
         if (speedText == null)

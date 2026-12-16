@@ -35,7 +35,7 @@ public sealed class RaceStartLights : MonoBehaviour
 
     private void Start()
     {
-        raceHud = FindAnyObjectByType<RaceHudController>();
+        raceHud = RaceHudController.FindActive();
         cars = FindObjectsByType<ArcadeCarController>();
         foreach (ArcadeCarController car in cars)
         {

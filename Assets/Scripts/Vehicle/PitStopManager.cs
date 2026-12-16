@@ -90,7 +90,7 @@ public sealed class PitStopManager : MonoBehaviour
 
     private void Start()
     {
-        raceHud = FindAnyObjectByType<RaceHudController>();
+        raceHud = RaceHudController.FindActive();
         ArcadeCarController[] cars = FindObjectsByType<ArcadeCarController>();
         List<ArcadeWaypointAI> drivers = new List<ArcadeWaypointAI>();
         foreach (ArcadeCarController car in cars)

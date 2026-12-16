@@ -145,6 +145,15 @@ public sealed class ArcadeCarController : MonoBehaviour
     [Tooltip("Ángulo de derrape (grados) que se deja libre. Con el freno de mano se permite el triple para poder derrapar.")]
     [SerializeField, Range(5f, 45f)] private float allowedSlipAngle = 12f;
 
+    [Header("Giro arcade")]
+    [Tooltip("Volante inteligente: las ruedas delanteras no giran más allá del punto de máximo agarre (grados de deslizamiento). "
+        + "Pasado ese punto se arrastran y el coche gira MENOS. Así, girar a tope siempre da el máximo giro. 0 = desactivado.")]
+    [SerializeField, Range(0f, 20f)] private float optimalFrontSlipAngle = 11f;
+    [Tooltip("Agarre lateral de las ruedas delanteras (1 = el de las WheelCollider). Más alto = el morro entra más en las curvas.")]
+    [SerializeField, Range(0.5f, 3f)] private float frontLateralGrip = 1.7f;
+    [Tooltip("Agarre lateral de las ruedas traseras (1 = el de las WheelCollider). Más alto = la trasera derrapa menos.")]
+    [SerializeField, Range(0.5f, 3f)] private float rearLateralGrip = 1.8f;
+
     [Header("Mando (gamepad)")]
     [Tooltip("Conducir con mando: stick izquierdo = volante, RT = acelerar, LT = frenar (y marcha atrás casi parado), "
         + "A = freno de mano. Funciona a la vez que el teclado. Solo en el coche del jugador.")]
@@ -563,6 +572,7 @@ public sealed class ArcadeCarController : MonoBehaviour
         float steerAngle = smoothedSteering
             * maximumSteerAngle
             * Mathf.Lerp(1f, highSpeedSteeringFactor, speedFactor);
+        steerAngle = LimitSteerToGrip(steerAngle, forwardSpeedKph);
 
         if (wheels == null)
         {
@@ -580,7 +590,7 @@ public sealed class ArcadeCarController : MonoBehaviour
             }
 
             // Las ruedas que no giran son las traseras: son las que pierden agarre al derrapar.
-            wheel.Tire.SetSidewaysGripModifier(wheel.Steers ? 1f : rearGrip);
+            wheel.Tire.SetSidewaysGripModifier(wheel.Steers ? frontLateralGrip : rearGrip * rearLateralGrip);
             wheelCollider.steerAngle = wheel.Steers ? steerAngle : 0f;
             float wheelTorque = wheel.IsDriven ? motorTorque : 0f;
 
@@ -680,6 +690,48 @@ public sealed class ArcadeCarController : MonoBehaviour
         }
 
         return rearGrip;
+    }
+
+    // Volante inteligente: mira hacia dónde se mueve de verdad el eje delantero y no deja que las ruedas apunten más de
+    // optimalFrontSlipAngle grados hacia dentro de esa dirección. Solo recorta el giro (nunca gira al revés de lo que se pide).
+    private float LimitSteerToGrip(float steerAngle, float forwardSpeedKph)
+    {
+        if (optimalFrontSlipAngle <= 0f || vehicleBody == null || Mathf.Abs(steerAngle) < 0.01f || !AnyWheelGrounded())
+        {
+            return steerAngle;
+        }
+
+        float blend = Mathf.InverseLerp(10f, 25f, forwardSpeedKph);
+        if (blend <= 0f)
+        {
+            return steerAngle;
+        }
+
+        Vector3 forward = WorldForward;
+        Vector3 right = Vector3.Cross(transform.up, forward);
+        Vector3 velocity = vehicleBody.GetPointVelocity(GetFrontAxlePosition());
+        float travelAngle = Mathf.Atan2(Vector3.Dot(velocity, right), Mathf.Max(0.1f, Vector3.Dot(velocity, forward))) * Mathf.Rad2Deg;
+        float limited = steerAngle > 0f
+            ? Mathf.Min(steerAngle, Mathf.Max(travelAngle + optimalFrontSlipAngle, 0f))
+            : Mathf.Max(steerAngle, Mathf.Min(travelAngle - optimalFrontSlipAngle, 0f));
+        return Mathf.Lerp(steerAngle, limited, blend);
+    }
+
+    private Vector3 GetFrontAxlePosition()
+    {
+        Vector3 sum = Vector3.zero;
+        int count = 0;
+        foreach (WheelSetup wheel in wheels)
+        {
+            WheelCollider wheelCollider = wheel != null && wheel.Tire != null ? wheel.Tire.Collider : null;
+            if (wheelCollider != null && wheel.Steers)
+            {
+                sum += wheelCollider.transform.position;
+                count++;
+            }
+        }
+
+        return count > 0 ? sum / count : vehicleBody.worldCenterOfMass;
     }
 
     // Control de estabilidad: compara cuánto está girando el coche con cuánto debería girar con ese volante

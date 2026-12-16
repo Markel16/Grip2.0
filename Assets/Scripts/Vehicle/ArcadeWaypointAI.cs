@@ -54,7 +54,19 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     [Header("Traffic")]
     [SerializeField, Min(1f)] private float carDetectionDistance = 18f;
     [SerializeField, Min(0f)] private float overtakeOffset = 2.5f;
+    [Tooltip("Distancia mínima (m, de centro a centro) que deja al coche de delante cuando va despacio.")]
     [SerializeField, Min(1f)] private float followGap = 6f;
+    [Tooltip("Distancia de seguridad en segundos que deja al coche de delante cuando le sigue (0,5 s = a 100 km/h unos 14 m).")]
+    [SerializeField, Range(0.1f, 1.5f)] private float followTimeGap = 0.5f;
+    [Tooltip("Espacio (m) que deja entre su costado y el de un coche que lleva al lado. Nunca le cierra la puerta.")]
+    [SerializeField, Min(0f)] private float sideMargin = 0.7f;
+    [Tooltip("Largo y ancho de los coches (m), para calcular los huecos.")]
+    [SerializeField, Min(1f)] private float carLength = 3.8f;
+    [SerializeField, Min(0.5f)] private float carWidth = 2.1f;
+    [Tooltip("Frenada (m/s²) con la que calcula cuándo empezar a frenar detrás de un coche lento o parado.")]
+    [SerializeField, Min(1f)] private float trafficBrakingDecel = 6f;
+    [Tooltip("Segundos que se adelanta a dónde va a estar de lado el otro coche (si hace eses o cambia de carril).")]
+    [SerializeField, Range(0f, 1f)] private float lateralPredictionSeconds = 0.4f;
 
     [Header("Recovery")]
     [SerializeField, Min(0.1f)] private float stuckSeconds = 1.5f;
@@ -95,6 +107,8 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     private Vector3 lastStuckPosition;
     private float blockedTimer;
     private float lostTimer;
+    private ArcadeCarController overtakeTarget;
+    private int overtakeSide;
 
     public int RespawnCount { get; private set; }
     private static bool warnedNoReliableLine;
@@ -310,10 +324,6 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
 
         // Sin tráfico, cada piloto va un poco a su lado de la trazada; al adelantar manda el adelantamiento.
         float desiredOffset = ComputeTrafficOffset(currentSpeedKph, out float trafficSpeedCapKph, out bool inTraffic);
-        if (!inTraffic)
-        {
-            desiredOffset += personalBias;
-        }
 
         // Al esquivar un coche se aparta más rápido que al volver a su sitio.
         lateralOffset = Mathf.MoveTowards(lateralOffset, desiredOffset, (inTraffic ? 5f : 3f) * Time.fixedDeltaTime);
@@ -400,19 +410,33 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         }
     }
 
-    // Coche delante (o al lado) en nuestro camino: se pasa dejándole 'overtakeOffset' metros de lado, por el lado donde
-    // quepa sin salirse del asfalto y que menos haya que desviarse. Si no cabe por ninguno, se queda detrás.
+    // Tráfico: mira a los demás coches respecto a la trazada (cuánto van por delante a lo largo de la pista y a qué lado),
+    // no respecto al morro del coche, para que funcione también a mitad de curva.
+    //  - Coche delante en nuestro camino: si somos más rápidos y cabe, se le adelanta por un lado (y se mantiene ese lado);
+    //    si no, se le sigue dejando una distancia de seguridad en segundos, frenando a tiempo aunque esté parado.
+    //  - Coche al lado: nunca se le cierra la puerta; la trazada no puede meterse en su hueco. Si no hay sitio, se levanta el pie.
     private float ComputeTrafficOffset(float currentSpeedKph, out float speedCapKph, out bool inTraffic)
     {
         speedCapKph = float.MaxValue;
         inTraffic = false;
-        Vector3 forward = Flatten(carController.WorldForward);
-        Vector3 right = Vector3.Cross(Vector3.up, forward);
-        float clearance = Mathf.Max(overtakeOffset, 2.6f);
-        // Cuanto más rápido, más lejos mira: 2,5 s de camino como mínimo.
-        float detectionDistance = Mathf.Max(carDetectionDistance, currentSpeedKph / 3.6f * 2.5f);
-        float offset = 0f;
+        float spacing = racingLine.PointSpacing;
+        float trackLength = racingLine.Count * spacing;
+        Vector3 position = transform.position;
+        float mySpeed = currentSpeedKph / 3.6f;
+        float myLateral = Vector3.Dot(position - racingLine.GetPoint(lineIndex), racingLine.GetRight(lineIndex));
+        float lateralClear = carWidth + sideMargin;
+        float lengthClear = carLength + 0.5f;
+        float safeGap = Mathf.Max(followGap, carLength + mySpeed * followTimeGap);
+        // Lo bastante lejos para poder parar detrás de un coche parado.
+        float detectionDistance = Mathf.Max(carDetectionDistance, mySpeed * 2.5f, mySpeed * mySpeed / (2f * trafficBrakingDecel) + safeGap);
+
+        float minOffset = float.MinValue;
+        float maxOffset = float.MaxValue;
+        float passOffset = 0f;
+        bool passing = false;
         float nearestAhead = float.MaxValue;
+        ArcadeCarController nearestCar = null;
+        float squeezedCapKph = float.MaxValue;
 
         foreach (ArcadeCarController other in otherCars)
         {
@@ -421,66 +445,140 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
                 continue;
             }
 
-            Vector3 relative = other.transform.position - transform.position;
-            relative.y = 0f;
-            float ahead = Vector3.Dot(relative, forward);
-            float side = Vector3.Dot(relative, right);
-            // También cuenta un coche justo al lado (ahead un poco negativo), para no cerrarle la puerta.
-            if (ahead < -1.5f || ahead > detectionDistance || Mathf.Abs(side) > clearance + 1.5f
-                || Mathf.Abs(other.transform.position.y - transform.position.y) > 3f)
+            Vector3 otherPosition = other.transform.position;
+            if (FlatDistance(otherPosition, position) > detectionDistance + carLength
+                || Mathf.Abs(otherPosition.y - position.y) > 3f)
             {
                 continue;
             }
 
+            int otherIndex = racingLine.FindClosestIndex(otherPosition, lineIndex,
+                Mathf.CeilToInt((carLength + 4f) / spacing), Mathf.CeilToInt(detectionDistance / spacing) + 4);
+            int indexDelta = otherIndex - lineIndex;
+            float along = Mathf.Repeat(indexDelta * spacing + trackLength * 0.5f, trackLength) - trackLength * 0.5f;
+            if (along < -lengthClear || along > detectionDistance)
+            {
+                continue;
+            }
+
+            float otherLateral = Vector3.Dot(otherPosition - racingLine.GetPoint(otherIndex), racingLine.GetRight(otherIndex));
+            // Hacia dónde se mueve de lado (un coche que hace eses o cambia de carril): se usa lo que esté más cerca de nosotros,
+            // dónde está ahora o dónde estará en un momento.
+            Rigidbody otherBody = other.GetComponent<Rigidbody>();
+            float lateralSpeed = otherBody != null ? Vector3.Dot(otherBody.linearVelocity, racingLine.GetRight(otherIndex)) : 0f;
+            float predictedLateral = otherLateral + Mathf.Clamp(lateralSpeed * lateralPredictionSeconds, -2f, 2f);
+            float closestLateral = Mathf.Abs(predictedLateral - myLateral) < Mathf.Abs(otherLateral - myLateral) ? predictedLateral : otherLateral;
             float otherSpeedKph = other.CurrentSpeedKph;
-            bool closingIn = currentSpeedKph - otherSpeedKph > 3f || ahead < followGap * 2f;
-            if (!closingIn)
+
+            // Al lado (solapados a lo largo): no meterse en su sitio.
+            if (along < lengthClear)
+            {
+                inTraffic = true;
+                bool otherOnRight = otherLateral >= myLateral;
+                if (otherOnRight)
+                {
+                    maxOffset = Mathf.Min(maxOffset, closestLateral - lateralClear);
+                }
+                else
+                {
+                    minOffset = Mathf.Max(minOffset, closestLateral + lateralClear);
+                }
+
+                // Si no queda sitio a nuestro lado de la pista y vamos por detrás de él, se levanta el pie para meterse detrás.
+                bool noRoom = otherOnRight
+                    ? otherLateral - lateralClear < -racingLine.GetLeftRoom(lineIndex)
+                    : otherLateral + lateralClear > racingLine.GetRightRoom(lineIndex);
+                if (noRoom && along > 0f)
+                {
+                    squeezedCapKph = Mathf.Min(squeezedCapKph, otherSpeedKph - 8f);
+                }
+
+                continue;
+            }
+
+            // Delante: ¿lo vamos a alcanzar o ya lo llevamos encima?
+            float closing = mySpeed - otherSpeedKph / 3.6f;
+            bool relevant = closing > 0.5f || along < safeGap * 1.5f;
+            if (!relevant)
             {
                 continue;
             }
 
             inTraffic = true;
-            if (ahead >= nearestAhead)
+            if (along >= nearestAhead)
             {
                 continue;
             }
 
-            nearestAhead = ahead;
+            nearestAhead = along;
+            nearestCar = other;
 
-            // Dónde está el otro coche respecto a nuestra trazada (en el punto de la trazada a su altura),
-            // y por qué lado se le puede pasar sin salirse del asfalto.
-            int otherIndex = racingLine.FindClosestIndex(other.transform.position, lineIndex, 0,
-                Mathf.CeilToInt(Mathf.Max(0f, ahead) / racingLine.PointSpacing) + 4);
-            float otherLateral = Vector3.Dot(other.transform.position - racingLine.GetPoint(otherIndex), racingLine.GetRight(otherIndex));
-            float passRight = otherLateral + clearance;
-            float passLeft = otherLateral - clearance;
+            float passRight = otherLateral + lateralClear;
+            float passLeft = otherLateral - lateralClear;
             bool rightFits = passRight <= racingLine.GetRightRoom(otherIndex);
             bool leftFits = -passLeft <= racingLine.GetLeftRoom(otherIndex);
-            bool canPass = rightFits || leftFits;
-            if (rightFits && (!leftFits || Mathf.Abs(passRight - lateralOffset) <= Mathf.Abs(passLeft - lateralOffset)))
+
+            // Solo se sale a adelantar si es más rápido y ya está cerca (no hace eses detrás de alguien que va igual).
+            float timeToReach = closing > 0.1f ? (along - lengthClear) / closing : float.MaxValue;
+            bool wantsToPass = closing > 1f && timeToReach < 3f;
+            int side = 0;
+            if (wantsToPass && (rightFits || leftFits))
             {
-                offset = passRight;
-            }
-            else if (leftFits)
-            {
-                offset = passLeft;
-            }
-            else
-            {
-                offset = 0f;
+                // Se mantiene el lado elegido mientras quepa (antes podía cambiar de lado a cada momento).
+                if (other == overtakeTarget && overtakeSide > 0 && rightFits)
+                {
+                    side = 1;
+                }
+                else if (other == overtakeTarget && overtakeSide < 0 && leftFits)
+                {
+                    side = -1;
+                }
+                else if (rightFits && (!leftFits || Mathf.Abs(passRight - lateralOffset) <= Mathf.Abs(passLeft - lateralOffset)))
+                {
+                    side = 1;
+                }
+                else
+                {
+                    side = -1;
+                }
             }
 
-            // Mientras el otro coche esté en nuestro camino (aún no nos hemos apartado, o no cabe), frenar a tiempo
-            // para quedarse detrás de él: nunca llegar a tocarle.
-            if (ahead > 0f && (Mathf.Abs(side) < 2.2f || !canPass))
+            passing = side != 0;
+            passOffset = side > 0 ? passRight : side < 0 ? passLeft : 0f;
+            overtakeSide = side;
+
+            // Mientras no estemos apartados de su camino, se le sigue a distancia de seguridad (frenando a tiempo).
+            bool inItsPath = Mathf.Abs(closestLateral - myLateral) < lateralClear;
+            if (inItsPath)
             {
-                float gap = Mathf.Max(0f, ahead - followGap);
-                float stopSpeedKph = Mathf.Sqrt(2f * 6f * gap) * 3.6f;
-                speedCapKph = Mathf.Min(speedCapKph, otherSpeedKph + stopSpeedKph);
+                float room = along - safeGap;
+                float capKph = room >= 0f
+                    ? otherSpeedKph + Mathf.Sqrt(2f * trafficBrakingDecel * room) * 3.6f
+                    : otherSpeedKph + room * 4f;
+                speedCapKph = Mathf.Min(speedCapKph, capKph);
             }
         }
 
-        return offset;
+        overtakeTarget = passing ? nearestCar : null;
+        if (!passing)
+        {
+            overtakeSide = 0;
+        }
+
+        speedCapKph = Mathf.Min(speedCapKph, Mathf.Max(0f, squeezedCapKph));
+
+        float desired = passing ? passOffset : personalBias;
+        if (minOffset > maxOffset)
+        {
+            // Encajonado entre dos coches: se queda donde está.
+            desired = myLateral;
+        }
+        else
+        {
+            desired = Mathf.Clamp(desired, minOffset, maxOffset);
+        }
+
+        return desired;
     }
 
     private float PurePursuitSteering(Vector3 target)
