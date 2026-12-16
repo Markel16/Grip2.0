@@ -15,6 +15,8 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     [SerializeField, Min(0.1f)] private float waypointReachDistance = 5f;
 
     [Header("Driver Stats")]
+    [Tooltip("Nombre del piloto en la clasificación. Vacío = el nombre del coche sin \"Coche\" (CocheIA -> IA).")]
+    [SerializeField] private string driverName = "";
     [SerializeField, Range(0f, 1f)] private float baseDifficulty = 0.65f;
     [SerializeField, Range(0f, 0.5f)] private float randomDifficultyVariation = 0.12f;
     [SerializeField, Min(1f)] private float cruiseSpeedKph = 100f;
@@ -114,6 +116,9 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     private static bool warnedNoReliableLine;
 
     public float EffectiveDifficulty => effectiveDifficulty;
+    public string DriverName => !string.IsNullOrWhiteSpace(driverName)
+        ? driverName
+        : name.StartsWith("Coche") && name.Length > 5 ? name.Substring(5).Trim() : name;
     public int TargetWaypointIndex => UsesRacingLine ? lineIndex : targetWaypointIndex;
 
     private bool UsesRacingLine => racingLine != null && racingLine.Count >= 3;

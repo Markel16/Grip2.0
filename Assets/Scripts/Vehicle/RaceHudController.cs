@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -33,6 +34,20 @@ public sealed class RaceHudController : MonoBehaviour
     [SerializeField] private Image rearLeftIndicator;
     [SerializeField] private Image rearRightIndicator;
 
+    [Header("Clasificación y tiempos")]
+    [Tooltip("Nombre del circuito en el panel. Vacío = se saca del nombre de la escena (CIrcuito1 -> Circuito 1).")]
+    [SerializeField] private string circuitName = "";
+    [Tooltip("Nombre del jugador en la clasificación.")]
+    [SerializeField] private string playerName = "TÚ";
+    [Tooltip("Texto del nombre del circuito. Vacío = se busca 'NombreDelCircuitoText' en el HUD.")]
+    [SerializeField] private TMP_Text circuitNameText;
+    [Tooltip("Panel de la clasificación (lista de pilotos y tiempos). Vacío = se busca 'ClasificacionPanel' en el HUD.")]
+    [SerializeField] private RectTransform standingsPanel;
+    [Tooltip("Pone oscuros los paneles del HUD para que el texto blanco se lea bien sobre el cielo y las gradas.")]
+    [SerializeField] private bool darkenPanels = true;
+    [SerializeField] private Color personalBestColor = new Color(0.25f, 0.9f, 0.35f);
+    [SerializeField] private Color slowerLapColor = new Color(1f, 0.82f, 0.2f);
+
     [Header("Wear Colors")]
     [SerializeField] private Color freshTireColor = new Color(0.2f, 0.8f, 0.45f);
     [SerializeField] private Color wornTireColor = new Color(1f, 0.72f, 0.15f);
@@ -48,6 +63,28 @@ public sealed class RaceHudController : MonoBehaviour
     private bool raceStarted;
     private CanvasGroup hudGroup;
     private float hudFadeTimer;
+
+    private RaceTracker tracker;
+    private RaceTracker.Entry playerEntry;
+    private FastestLapPopup fastestLapPopup;
+    private Color lastLapColor = Color.white;
+    private readonly System.Collections.Generic.List<StandingsRow> rows = new System.Collections.Generic.List<StandingsRow>();
+    private RectTransform rowsContainer;
+    private TMP_Text currentLapLine;
+    private TMP_Text lastLapLine;
+    private TMP_Text bestLapLine;
+    private TMP_Text fastestLapLine;
+    private float standingsRefreshTimer;
+
+    private sealed class StandingsRow
+    {
+        public GameObject Root;
+        public Image Background;
+        public Image FastestMark;
+        public TMP_Text Position;
+        public TMP_Text Name;
+        public TMP_Text Gap;
+    }
 
     public int CurrentLap => currentLap;
     public int TotalLaps => totalLaps;
@@ -94,6 +131,11 @@ public sealed class RaceHudController : MonoBehaviour
         {
             gameObject.AddComponent<PauseMenu>();
         }
+
+        // Vueltas, tiempos y posiciones de todos los coches, y el aviso de vuelta rápida.
+        tracker = GetComponent<RaceTracker>() != null ? GetComponent<RaceTracker>() : gameObject.AddComponent<RaceTracker>();
+        fastestLapPopup = GetComponent<FastestLapPopup>() != null ? GetComponent<FastestLapPopup>() : gameObject.AddComponent<FastestLapPopup>();
+        SetUpStandingsPanel();
 
         RefreshHud();
     }
@@ -144,9 +186,16 @@ public sealed class RaceHudController : MonoBehaviour
 
     private void Start()
     {
+        // En Start: las trazadas de spline se construyen en su Awake.
+        tracker.Configure(totalLaps, playerCar, playerName);
+        tracker.LapCompleted += OnLapCompleted;
+        playerEntry = tracker.GetEntry(playerCar);
+        BuildStandingsRows();
+
         if (!useStartLights)
         {
             raceStarted = true;
+            tracker.StartRace();
             return;
         }
 
@@ -171,6 +220,10 @@ public sealed class RaceHudController : MonoBehaviour
         raceStarted = true;
         currentLapTime = 0f;
         hudFadeTimer = 0f;
+        if (tracker != null)
+        {
+            tracker.StartRace();
+        }
     }
 
     // Un CanvasGroup en el Canvas del HUD permite ocultarlo entero (también el velocímetro) sin desactivar nada.
@@ -203,7 +256,23 @@ public sealed class RaceHudController : MonoBehaviour
     {
         UpdateHudFade();
 
-        if (raceStarted && !raceFinished)
+        if (tracker != null && tracker.IsReady)
+        {
+            // Con la trazada, el tiempo de vuelta lo lleva RaceTracker (el mismo con el que se comparan las vueltas).
+            currentLapTime = tracker.CurrentLapTime(playerEntry);
+            if (playerEntry != null)
+            {
+                SetClassification(playerEntry.Position, tracker.Standings.Count);
+            }
+
+            standingsRefreshTimer -= Time.unscaledDeltaTime;
+            if (standingsRefreshTimer <= 0f)
+            {
+                standingsRefreshTimer = 0.1f;
+                RefreshStandings();
+            }
+        }
+        else if (raceStarted && !raceFinished)
         {
             currentLapTime += Time.deltaTime;
         }
@@ -211,8 +280,44 @@ public sealed class RaceHudController : MonoBehaviour
         RefreshHud();
     }
 
+    private void OnDestroy()
+    {
+        if (tracker != null)
+        {
+            tracker.LapCompleted -= OnLapCompleted;
+        }
+    }
+
+    // Una vuelta terminada (de cualquier coche): actualiza la vuelta del jugador, el color de su última vuelta
+    // (morado = vuelta rápida de la carrera, verde = su mejor vuelta, amarillo = más lenta) y avisa de la vuelta rápida.
+    private void OnLapCompleted(RaceTracker.Entry entry, float lapTime, bool personalBest, bool fastestOfRace)
+    {
+        if (entry.IsPlayer)
+        {
+            currentLap = Mathf.Min(entry.LapsCompleted + 1, totalLaps);
+            lastLapColor = fastestOfRace ? FastestLapPopup.FastestLapColor : personalBest ? personalBestColor : slowerLapColor;
+            if (entry.Finished)
+            {
+                raceFinished = true;
+            }
+        }
+
+        if (fastestOfRace && fastestLapPopup != null)
+        {
+            fastestLapPopup.Show(entry.Name, lapTime, entry.IsPlayer);
+        }
+
+        RefreshStandings();
+    }
+
+    // Respaldo: solo cuenta con el trigger de meta si no hay trazada (sin trazada no hay RaceTracker que cuente).
     public bool RegisterLap(ArcadeCarController car)
     {
+        if (tracker != null && tracker.IsReady)
+        {
+            return false;
+        }
+
         if (car == null || car != playerCar || raceFinished || currentLapTime < minimumLapTimeSeconds)
         {
             return false;
@@ -245,11 +350,20 @@ public sealed class RaceHudController : MonoBehaviour
 
     private void RefreshHud()
     {
-        if (lapsText != null && !raceFinished)
+        bool timesInPanel = currentLapLine != null;
+        if (lapsText != null)
         {
-            lapsText.text = lapTimeText == null || lapTimeText == lapsText
-                ? $"V{currentLap}/{totalLaps} {FormatLapTime(currentLapTime)}"
-                : $"Vuelta {currentLap}/{totalLaps}";
+            if (raceFinished)
+            {
+                lapsText.text = "Carrera terminada";
+            }
+            else
+            {
+                // Con el panel de clasificación los tiempos van allí; aquí solo la vuelta.
+                lapsText.text = timesInPanel || (lapTimeText != null && lapTimeText != lapsText)
+                    ? $"Vuelta {currentLap}/{totalLaps}"
+                    : $"V{currentLap}/{totalLaps} {FormatLapTime(currentLapTime)}";
+            }
         }
 
         if (lapTimeText != null && lapTimeText != lapsText)
@@ -271,8 +385,8 @@ public sealed class RaceHudController : MonoBehaviour
         }
 
         positionText.text = currentPosition > 0
-            ? $"Posicion: {currentPosition}/{competitorCount}"
-            : "Posicion: --";
+            ? $"Posición: {currentPosition}/{competitorCount}"
+            : "Posición: --";
     }
 
     private void RefreshFuel()
@@ -338,12 +452,285 @@ public sealed class RaceHudController : MonoBehaviour
         return tire != null ? tire.WearPercent : 0f;
     }
 
-    private static string FormatLapTime(float timeSeconds)
+    // Tiempo de vuelta como en la F1: 1:23.456
+    public static string FormatLapTime(float timeSeconds)
     {
-        int totalHundredths = Mathf.FloorToInt(Mathf.Max(0f, timeSeconds) * 100f);
-        int minutes = totalHundredths / 6000;
-        int seconds = totalHundredths / 100 % 60;
-        int hundredths = totalHundredths % 100;
-        return $"{minutes:00}:{seconds:00}.{hundredths:00}";
+        int totalMilliseconds = Mathf.FloorToInt(Mathf.Max(0f, timeSeconds) * 1000f);
+        int minutes = totalMilliseconds / 60000;
+        int seconds = totalMilliseconds / 1000 % 60;
+        int milliseconds = totalMilliseconds % 1000;
+        return $"{minutes}:{seconds:00}.{milliseconds:000}";
+    }
+
+    // ---------- Panel de clasificación ----------
+
+    // Busca los textos del panel (si no se han asignado), pone el nombre del circuito y oscurece los paneles.
+    private void SetUpStandingsPanel()
+    {
+        Canvas canvas = lapsText != null ? lapsText.canvas : GetComponentInParent<Canvas>();
+        Transform hudRoot = canvas != null ? canvas.rootCanvas.transform : transform;
+        if (circuitNameText == null)
+        {
+            Transform found = FindChildByPrefix(hudRoot, "NombreDelCircuitoText");
+            circuitNameText = found != null ? found.GetComponent<TMP_Text>() : null;
+        }
+
+        if (standingsPanel == null)
+        {
+            standingsPanel = FindChildByPrefix(hudRoot, "ClasificacionPanel") as RectTransform;
+        }
+
+        if (circuitNameText != null)
+        {
+            circuitNameText.text = string.IsNullOrWhiteSpace(circuitName) ? NiceSceneName() : circuitName;
+            circuitNameText.textWrappingMode = TextWrappingModes.NoWrap;
+            circuitNameText.enableAutoSizing = true;
+            circuitNameText.fontSizeMin = 18f;
+            circuitNameText.fontSizeMax = circuitNameText.fontSize;
+            circuitNameText.fontStyle = FontStyles.Bold;
+            RectTransform nameRect = circuitNameText.rectTransform;
+            RectTransform namePanel = nameRect.parent as RectTransform;
+            if (namePanel != null)
+            {
+                // Que ocupe todo su panel y quede centrado en altura.
+                nameRect.anchorMin = Vector2.zero;
+                nameRect.anchorMax = Vector2.one;
+                nameRect.offsetMin = new Vector2(14f, 0f);
+                nameRect.offsetMax = new Vector2(-10f, 0f);
+                nameRect.pivot = new Vector2(0.5f, 0.5f);
+                nameRect.localScale = Vector3.one;
+                circuitNameText.margin = Vector4.zero;
+                circuitNameText.alignment = TextAlignmentOptions.MidlineLeft;
+                DarkenPanel(namePanel);
+            }
+        }
+
+        if (standingsPanel != null)
+        {
+            DarkenPanel(standingsPanel);
+            BuildLapTimesBlock();
+        }
+    }
+
+    private void DarkenPanel(RectTransform panel)
+    {
+        Image image = panel.GetComponent<Image>();
+        if (darkenPanels && image != null)
+        {
+            image.color = new Color(0.04f, 0.05f, 0.08f, 0.72f);
+        }
+    }
+
+    // "CIrcuito1" -> "Circuito 1"
+    private static string NiceSceneName()
+    {
+        string sceneName = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+        System.Text.StringBuilder nice = new System.Text.StringBuilder();
+        for (int i = 0; i < sceneName.Length; i++)
+        {
+            char c = sceneName[i];
+            if (i > 0 && char.IsDigit(c) && !char.IsDigit(sceneName[i - 1]))
+            {
+                nice.Append(' ');
+            }
+
+            nice.Append(i == 0 ? char.ToUpperInvariant(c) : i == 1 ? char.ToLowerInvariant(c) : c);
+        }
+
+        return nice.ToString();
+    }
+
+    private static Transform FindChildByPrefix(Transform parent, string prefix)
+    {
+        foreach (Transform child in parent.GetComponentsInChildren<Transform>(true))
+        {
+            if (child.name.StartsWith(prefix))
+            {
+                return child;
+            }
+        }
+
+        return null;
+    }
+
+    // Tiempos abajo del panel: vuelta actual, última (con su color), mejor personal y vuelta rápida de la carrera.
+    private void BuildLapTimesBlock()
+    {
+        RectTransform block = CreateRect("TiemposVuelta", standingsPanel);
+        block.anchorMin = new Vector2(0f, 0f);
+        block.anchorMax = new Vector2(1f, 0f);
+        block.pivot = new Vector2(0.5f, 0f);
+        block.offsetMin = new Vector2(14f, 12f);
+        block.offsetMax = new Vector2(-12f, 160f);
+
+        Image separator = CreateRect("Separador", block).gameObject.AddComponent<Image>();
+        separator.color = new Color(1f, 1f, 1f, 0.25f);
+        separator.raycastTarget = false;
+        RectTransform separatorRect = separator.rectTransform;
+        separatorRect.anchorMin = new Vector2(0f, 1f);
+        separatorRect.anchorMax = new Vector2(1f, 1f);
+        separatorRect.pivot = new Vector2(0.5f, 1f);
+        separatorRect.sizeDelta = new Vector2(0f, 2f);
+
+        currentLapLine = CreateTimeLine(block, 0);
+        lastLapLine = CreateTimeLine(block, 1);
+        bestLapLine = CreateTimeLine(block, 2);
+        fastestLapLine = CreateTimeLine(block, 3);
+    }
+
+    private TMP_Text CreateTimeLine(RectTransform block, int line)
+    {
+        RectTransform rect = CreateRect("Linea" + line, block);
+        rect.anchorMin = new Vector2(0f, 1f);
+        rect.anchorMax = new Vector2(1f, 1f);
+        rect.pivot = new Vector2(0.5f, 1f);
+        rect.anchoredPosition = new Vector2(0f, -10f - line * 36f);
+        rect.sizeDelta = new Vector2(0f, 34f);
+        return CreateText(rect, 25f, TextAlignmentOptions.MidlineLeft);
+    }
+
+    // Una fila por coche: posición, nombre y diferencia con el líder.
+    private void BuildStandingsRows()
+    {
+        if (standingsPanel == null || tracker == null || !tracker.IsReady)
+        {
+            return;
+        }
+
+        rowsContainer = CreateRect("FilasClasificacion", standingsPanel);
+        rowsContainer.anchorMin = new Vector2(0f, 1f);
+        rowsContainer.anchorMax = new Vector2(1f, 1f);
+        rowsContainer.pivot = new Vector2(0.5f, 1f);
+        rowsContainer.offsetMin = new Vector2(8f, 0f);
+        rowsContainer.offsetMax = new Vector2(-8f, -66f);
+
+        for (int i = 0; i < tracker.Standings.Count; i++)
+        {
+            RectTransform rowRect = CreateRect("Fila" + (i + 1), rowsContainer);
+            rowRect.anchorMin = new Vector2(0f, 1f);
+            rowRect.anchorMax = new Vector2(1f, 1f);
+            rowRect.pivot = new Vector2(0.5f, 1f);
+            rowRect.anchoredPosition = new Vector2(0f, -i * 40f);
+            rowRect.sizeDelta = new Vector2(0f, 37f);
+
+            StandingsRow row = new StandingsRow { Root = rowRect.gameObject };
+            row.Background = rowRect.gameObject.AddComponent<Image>();
+            row.Background.raycastTarget = false;
+
+            // Marca morada a la izquierda: quién tiene la vuelta rápida.
+            RectTransform markRect = CreateRect("VueltaRapida", rowRect);
+            markRect.anchorMin = new Vector2(0f, 0f);
+            markRect.anchorMax = new Vector2(0f, 1f);
+            markRect.pivot = new Vector2(0f, 0.5f);
+            markRect.sizeDelta = new Vector2(6f, 0f);
+            row.FastestMark = markRect.gameObject.AddComponent<Image>();
+            row.FastestMark.color = FastestLapPopup.FastestLapColor;
+            row.FastestMark.raycastTarget = false;
+
+            row.Position = CreateText(CreateCell(rowRect, 12f, 46f), 26f, TextAlignmentOptions.MidlineLeft);
+            row.Position.fontStyle = FontStyles.Bold;
+            row.Name = CreateText(CreateCell(rowRect, 50f, 180f), 26f, TextAlignmentOptions.MidlineLeft);
+            row.Gap = CreateText(CreateCell(rowRect, 150f, -8f, true), 22f, TextAlignmentOptions.MidlineRight);
+            rows.Add(row);
+        }
+
+        RefreshStandings();
+    }
+
+    private void RefreshStandings()
+    {
+        if (tracker == null || !tracker.IsReady)
+        {
+            return;
+        }
+
+        IReadOnlyList<RaceTracker.Entry> standings = tracker.Standings;
+        for (int i = 0; i < rows.Count && i < standings.Count; i++)
+        {
+            RaceTracker.Entry entry = standings[i];
+            StandingsRow row = rows[i];
+            row.Position.text = entry.Position.ToString();
+            row.Name.text = entry.Name;
+            row.Gap.text = GapLabel(entry, i);
+            row.Background.color = entry.IsPlayer ? new Color(1f, 1f, 1f, 0.2f) : new Color(1f, 1f, 1f, 0.05f);
+            row.FastestMark.enabled = tracker.FastestLapEntry == entry;
+            Color textColor = entry.IsPlayer ? new Color(1f, 0.95f, 0.6f) : Color.white;
+            row.Position.color = textColor;
+            row.Name.color = textColor;
+            row.Gap.color = new Color(1f, 1f, 1f, 0.8f);
+        }
+
+        if (currentLapLine == null)
+        {
+            return;
+        }
+
+        currentLapLine.text = $"Vuelta  <b>{FormatLapTime(currentLapTime)}</b>";
+        lastLapLine.text = playerEntry != null && playerEntry.LastLapTime > 0f
+            ? $"Última  <b><color=#{ColorUtility.ToHtmlStringRGB(lastLapColor)}>{FormatLapTime(playerEntry.LastLapTime)}</color></b>"
+            : "Última  <color=#FFFFFF80>-:--.---</color>";
+        bool playerHasFastest = tracker.FastestLapEntry != null && tracker.FastestLapEntry == playerEntry;
+        Color bestColor = playerHasFastest ? FastestLapPopup.FastestLapColor : personalBestColor;
+        bestLapLine.text = playerEntry != null && playerEntry.BestLapTime > 0f
+            ? $"Mejor  <b><color=#{ColorUtility.ToHtmlStringRGB(bestColor)}>{FormatLapTime(playerEntry.BestLapTime)}</color></b>"
+            : "Mejor  <color=#FFFFFF80>-:--.---</color>";
+        string fastestHex = ColorUtility.ToHtmlStringRGB(FastestLapPopup.FastestLapColor);
+        fastestLapLine.text = tracker.FastestLapEntry != null
+            ? $"<color=#{fastestHex}>V. rápida</color>  <b><color=#{fastestHex}>{FormatLapTime(tracker.FastestLapTime)}</color></b> <size=80%>{tracker.FastestLapEntry.Name}</size>"
+            : $"<color=#{fastestHex}>V. rápida</color>  <color=#FFFFFF80>-:--.---</color>";
+    }
+
+    private string GapLabel(RaceTracker.Entry entry, int index)
+    {
+        if (index == 0)
+        {
+            return entry.Finished ? "Ganador" : "Líder";
+        }
+
+        float gap = tracker.GapToLeader(entry, out int lapsBehind);
+        if (lapsBehind > 0)
+        {
+            return lapsBehind == 1 ? "+1 vuelta" : $"+{lapsBehind} vueltas";
+        }
+
+        return $"+{gap:0.000}";
+    }
+
+    private static RectTransform CreateRect(string objectName, Transform parent)
+    {
+        GameObject child = new GameObject(objectName, typeof(RectTransform));
+        child.transform.SetParent(parent, false);
+        return (RectTransform)child.transform;
+    }
+
+    // Celda de una fila entre 'left' y 'right' píxeles (right negativo = desde el borde derecho).
+    private static RectTransform CreateCell(RectTransform row, float left, float right, bool rightFromEdge = false)
+    {
+        RectTransform cell = CreateRect("Celda", row);
+        cell.anchorMin = new Vector2(0f, 0f);
+        cell.anchorMax = new Vector2(rightFromEdge ? 1f : 0f, 1f);
+        cell.pivot = new Vector2(0f, 0.5f);
+        cell.offsetMin = new Vector2(left, 0f);
+        cell.offsetMax = new Vector2(right, 0f);
+        return cell;
+    }
+
+    private TMP_Text CreateText(RectTransform parent, float size, TextAlignmentOptions alignment)
+    {
+        RectTransform rect = CreateRect("Texto", parent);
+        rect.anchorMin = Vector2.zero;
+        rect.anchorMax = Vector2.one;
+        rect.offsetMin = Vector2.zero;
+        rect.offsetMax = Vector2.zero;
+        TextMeshProUGUI text = rect.gameObject.AddComponent<TextMeshProUGUI>();
+        TMP_Text style = lapsText != null ? lapsText : positionText;
+        text.font = style != null ? style.font : TMP_Settings.defaultFontAsset;
+        text.fontSize = size;
+        text.color = Color.white;
+        text.alignment = alignment;
+        text.raycastTarget = false;
+        text.textWrappingMode = TextWrappingModes.NoWrap;
+        text.overflowMode = TextOverflowModes.Ellipsis;
+        return text;
     }
 }
