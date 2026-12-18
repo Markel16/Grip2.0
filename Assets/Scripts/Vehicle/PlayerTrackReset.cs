@@ -24,6 +24,7 @@ public sealed class PlayerTrackReset : MonoBehaviour
     private ArcadeCarController car;
     private Rigidbody body;
     private RacingLine line;
+    private PitStopManager pitStop;
     private int searchIndex = -1;
     private int lastGoodIndex = -1;
     private float lastGoodTime;
@@ -41,6 +42,7 @@ public sealed class PlayerTrackReset : MonoBehaviour
     private void Start()
     {
         line = RaceTracker.FindReliableLine();
+        pitStop = FindAnyObjectByType<PitStopManager>();
     }
 
     private void FixedUpdate()
@@ -63,8 +65,13 @@ public sealed class PlayerTrackReset : MonoBehaviour
             lastGoodIndex = searchIndex;
             lastGoodTime = Time.time;
         }
+        else if (InPitLane())
+        {
+            // El pit lane no es la trazada, pero no es "fuera de pista": el aviso no sale al salir de boxes.
+            lastGoodTime = Time.time;
+        }
 
-        bool racing = !car.IsRaceStartHeld && !car.IsPitStopHeld;
+        bool racing = !car.IsRaceStartHeld && !car.IsPitStopHeld && !InPitLane();
         slowTimer = racing && car.CurrentSpeedKph < 4f ? slowTimer + Time.fixedDeltaTime : 0f;
     }
 
@@ -85,7 +92,14 @@ public sealed class PlayerTrackReset : MonoBehaviour
         return line != null && car != null && body != null
             && !PauseMenu.IsPaused && Time.timeScale > 0f
             && !car.IsRaceStartHeld && !car.IsPitStopHeld
+            && !InPitLane()
             && Time.time - lastResetTime >= cooldownSeconds;
+    }
+
+    // En el pit lane (y en el box) no se vuelve a la pista: el coche está donde tiene que estar aunque no sea asfalto de la trazada.
+    private bool InPitLane()
+    {
+        return pitStop != null && pitStop.IsPlayerInPitLane;
     }
 
     public void ResetToTrack()

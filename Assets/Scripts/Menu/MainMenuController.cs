@@ -27,10 +27,28 @@ public sealed class MainMenuController : MonoBehaviour
     [Tooltip("Con mando: cruceta o stick para elegir botón, A para pulsarlo, B para volver atrás y LB / RB para cambiar de circuito.")]
     [SerializeField] private bool gamepadNavigation = true;
 
+    [Header("Menú nuevo")]
+    [Tooltip("Menú con estilo de carreras montado desde código (GripMainMenu): circuitos, ajustes de carrera y opciones. "
+        + "Desmárcalo para volver a usar el menú antiguo de la escena.")]
+    [SerializeField] private bool useNewMenu = true;
+
     private bool usingGamepad;
 
     private void Awake()
     {
+        if (useNewMenu)
+        {
+            // El menú antiguo se queda en la escena, solo oculto.
+            foreach (Transform child in transform)
+            {
+                child.gameObject.SetActive(false);
+            }
+
+            gameObject.AddComponent<GripMainMenu>();
+            enabled = false;
+            return;
+        }
+
         ShowMainMenu();
     }
 

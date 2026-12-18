@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
-// Pantalla del pit stop: esquema del coche con la rueda que toca, el botón que hay que pulsar y el resultado.
+// Pantalla del pit stop: elección de neumáticos, esquema del coche con la rueda que toca, el botón que hay que pulsar y el resultado.
 // La crea PitStopManager por código; no hace falta montarla en la escena.
 [DisallowMultipleComponent]
 public sealed class PitStopScreen : MonoBehaviour
@@ -39,6 +39,7 @@ public sealed class PitStopScreen : MonoBehaviour
     public static bool MinigameOpen { get; private set; }
 
     private System.Action<int> onButton;
+    private System.Action<int> onTyreChoice;
     private GameObject root;
     private Sprite circleSprite;
     private GameObject panel;
@@ -57,6 +58,17 @@ public sealed class PitStopScreen : MonoBehaviour
     private TMP_Text resultTimeText;
     private TMP_Text resultRatingText;
     private TMP_Text resultDetailText;
+    private GameObject choicePanel;
+    private TMP_Text choiceReasonText;
+    private RectTransform choiceTimerBar;
+    private readonly Image[] choiceCards = new Image[2];
+    private readonly Image[] choiceOutlines = new Image[2];
+    private readonly Image[] choiceChips = new Image[2];
+    private readonly TMP_Text[] choiceLetters = new TMP_Text[2];
+    private readonly TMP_Text[] choiceNames = new TMP_Text[2];
+    private readonly TMP_Text[] choiceDetails = new TMP_Text[2];
+    private readonly TMP_Text[] choiceTags = new TMP_Text[2];
+    private int choiceHighlight;
 
     private int activeButton = -1;
     private int currentWheel;
@@ -66,9 +78,10 @@ public sealed class PitStopScreen : MonoBehaviour
     private float resultTimer;
     private float pulse;
 
-    public void Initialize(System.Action<int> buttonCallback)
+    public void Initialize(System.Action<int> buttonCallback, System.Action<int> tyreChoiceCallback = null)
     {
         onButton = buttonCallback;
+        onTyreChoice = tyreChoiceCallback;
         BuildInterface();
         Hide();
     }
@@ -91,6 +104,7 @@ public sealed class PitStopScreen : MonoBehaviour
     public void Hide()
     {
         panel.SetActive(false);
+        choicePanel.SetActive(false);
         resultBanner.SetActive(false);
         MinigameOpen = false;
     }
@@ -98,6 +112,7 @@ public sealed class PitStopScreen : MonoBehaviour
     public void ShowMinigame()
     {
         panel.SetActive(true);
+        choicePanel.SetActive(false);
         resultBanner.SetActive(false);
         diamond.gameObject.SetActive(true);
         finishGroup.SetActive(false);
@@ -106,6 +121,45 @@ public sealed class PitStopScreen : MonoBehaviour
         errorFlash = 0f;
         successFlash = 0f;
         MinigameOpen = true;
+    }
+
+    // Elección entre dos neumáticos antes de cambiar las ruedas. La opción 0 va a la izquierda (X / A) y la 1 a la derecha (B / D).
+    public void ShowTyreChoice(TyreCompound[] options, int recommended, int highlighted, string reason)
+    {
+        panel.SetActive(false);
+        resultBanner.SetActive(false);
+        choicePanel.SetActive(true);
+        MinigameOpen = true;
+        choiceReasonText.text = reason;
+        for (int i = 0; i < 2; i++)
+        {
+            TyreCompound compound = options[i];
+            Color color = TyreCompounds.Color(compound);
+            choiceChips[i].color = color;
+            choiceLetters[i].text = TyreCompounds.Letter(compound);
+            choiceLetters[i].color = color;
+            choiceNames[i].text = TyreCompounds.Name(compound);
+            choiceDetails[i].text = TyreDescription(compound);
+            choiceTags[i].transform.parent.gameObject.SetActive(i == recommended);
+        }
+
+        UpdateTyreChoice(highlighted, 1f);
+    }
+
+    public void UpdateTyreChoice(int highlighted, float timeLeft)
+    {
+        choiceHighlight = highlighted;
+        choiceTimerBar.anchorMax = new Vector2(Mathf.Clamp01(timeLeft), 1f);
+    }
+
+    private static string TyreDescription(TyreCompound compound)
+    {
+        return compound switch
+        {
+            TyreCompound.Soft => "Más agarre\n<color=#FF8A80>Se gastan rápido</color>",
+            TyreCompound.Hard => "Duran mucho más\n<color=#FFD080>Un poco menos de agarre</color>",
+            _ => "Agarran con agua y charcos\n<color=#FFD080>En seco se recalientan</color>"
+        };
     }
 
     public void ShowPrompt(int button, int wheel, int step, float elapsed, int misses, bool stuck)
@@ -176,6 +230,20 @@ public sealed class PitStopScreen : MonoBehaviour
             if (resultTimer <= 0f)
             {
                 resultBanner.SetActive(false);
+            }
+        }
+
+        if (choicePanel.activeSelf)
+        {
+            // La opción marcada late y tiene el borde amarillo; la otra queda más apagada.
+            for (int i = 0; i < 2; i++)
+            {
+                bool marked = i == choiceHighlight;
+                choiceOutlines[i].color = marked
+                    ? Color.Lerp(WheelCurrent, Color.white, 0.2f + 0.2f * Mathf.Sin(pulse * 6f))
+                    : new Color(1f, 1f, 1f, 0.12f);
+                float scale = marked ? 1.03f + 0.015f * Mathf.Sin(pulse * 6f) : 0.97f;
+                choiceOutlines[i].rectTransform.localScale = Vector3.one * scale;
             }
         }
 
@@ -289,6 +357,8 @@ public sealed class PitStopScreen : MonoBehaviour
         hintText.fontStyle = FontStyles.Normal;
         hintText.color = new Color(1f, 1f, 1f, 0.55f);
 
+        BuildTyreChoice(root.transform);
+
         // ----- Resultado (franja arriba, mientras sales de boxes) -----
         Image banner = CreateImage("Resultado", root.transform, new Color(0.05f, 0.05f, 0.07f, 0.9f));
         resultBanner = banner.gameObject;
@@ -307,6 +377,113 @@ public sealed class PitStopScreen : MonoBehaviour
         resultRatingText = CreateText("Nota", banner.transform, "", 34f, new Vector2(0f, -14f), new Vector2(600f, 46f));
         resultDetailText = CreateText("Detalle", banner.transform, "", 24f, new Vector2(0f, -56f), new Vector2(600f, 36f));
         resultDetailText.fontStyle = FontStyles.Normal;
+    }
+
+    private void BuildTyreChoice(Transform parent)
+    {
+        choicePanel = new GameObject("EleccionNeumaticos", typeof(RectTransform));
+        choicePanel.transform.SetParent(parent, false);
+        Stretch((RectTransform)choicePanel.transform);
+
+        Image shade = CreateImage("Fondo", choicePanel.transform, new Color(0f, 0f, 0f, 0.35f));
+        Stretch(shade.rectTransform);
+
+        Image box = CreateImage("Panel", choicePanel.transform, new Color(0.05f, 0.05f, 0.07f, 0.92f));
+        box.rectTransform.sizeDelta = new Vector2(920f, 580f);
+        Image boxStripe = CreateImage("Franja", box.transform, Red);
+        boxStripe.rectTransform.anchorMin = new Vector2(0f, 1f);
+        boxStripe.rectTransform.anchorMax = new Vector2(1f, 1f);
+        boxStripe.rectTransform.pivot = new Vector2(0.5f, 1f);
+        boxStripe.rectTransform.sizeDelta = new Vector2(0f, 10f);
+
+        TMP_Text title = CreateText("Titulo", box.transform, "ELIGE NEUMÁTICOS", 50f, new Vector2(0f, 235f), new Vector2(860f, 70f));
+        title.characterSpacing = 6f;
+        choiceReasonText = CreateText("Motivo", box.transform, "", 26f, new Vector2(0f, 185f), new Vector2(860f, 40f));
+        choiceReasonText.fontStyle = FontStyles.Normal;
+        choiceReasonText.color = new Color(0.75f, 0.85f, 1f);
+
+        string[] padLetters = { PadLabels[ButtonWest], PadLabels[ButtonEast] };
+        string[] keyLetters = { KeyLabels[ButtonWest], KeyLabels[ButtonEast] };
+        Color[] padColors = { PadColors[ButtonWest], PadColors[ButtonEast] };
+        for (int i = 0; i < 2; i++)
+        {
+            float x = i == 0 ? -215f : 215f;
+            Image outline = CreateImage("Opcion" + (i + 1), box.transform, Color.white);
+            outline.rectTransform.sizeDelta = new Vector2(392f, 312f);
+            outline.rectTransform.anchoredPosition = new Vector2(x, -15f);
+            outline.raycastTarget = true;
+            choiceOutlines[i] = outline;
+
+            Image card = CreateImage("Tarjeta", outline.transform, new Color(0.11f, 0.115f, 0.135f, 1f));
+            card.rectTransform.sizeDelta = new Vector2(380f, 300f);
+            choiceCards[i] = card;
+
+            // Con ratón o pantalla táctil también se puede elegir.
+            Button button = outline.gameObject.AddComponent<Button>();
+            button.transition = Selectable.Transition.None;
+            button.navigation = new Navigation { mode = Navigation.Mode.None };
+            int captured = i;
+            button.onClick.AddListener(() =>
+            {
+                if (EventSystem.current != null)
+                {
+                    EventSystem.current.SetSelectedGameObject(null);
+                }
+
+                onTyreChoice?.Invoke(captured);
+            });
+
+            Image tagBack = CreateImage("Recomendado", card.transform, new Color(1f, 0.78f, 0.15f, 0.95f));
+            tagBack.rectTransform.sizeDelta = new Vector2(210f, 32f);
+            tagBack.rectTransform.anchoredPosition = new Vector2(0f, 126f);
+            TMP_Text tag = CreateText("Texto", tagBack.transform, "RECOMENDADO", 20f, Vector2.zero, new Vector2(210f, 32f));
+            tag.color = new Color(0.08f, 0.08f, 0.1f);
+            tag.characterSpacing = 3f;
+            choiceTags[i] = tag;
+
+            // Chip del neumático: aro del color del compuesto con la letra dentro (como en la tele).
+            Image chip = CreateImage("Chip", card.transform, Color.white);
+            chip.sprite = circleSprite;
+            chip.rectTransform.sizeDelta = new Vector2(116f, 116f);
+            chip.rectTransform.anchoredPosition = new Vector2(0f, 45f);
+            choiceChips[i] = chip;
+            Image chipInside = CreateImage("Dentro", chip.transform, new Color(0.08f, 0.08f, 0.09f));
+            chipInside.sprite = circleSprite;
+            chipInside.rectTransform.sizeDelta = new Vector2(88f, 88f);
+            choiceLetters[i] = CreateText("Letra", chip.transform, "", 54f, new Vector2(0f, 2f), new Vector2(116f, 80f));
+
+            choiceNames[i] = CreateText("Nombre", card.transform, "", 38f, new Vector2(0f, -45f), new Vector2(360f, 50f));
+            choiceNames[i].characterSpacing = 4f;
+            choiceDetails[i] = CreateText("Detalle", card.transform, "", 21f, new Vector2(0f, -100f), new Vector2(360f, 60f));
+            choiceDetails[i].fontStyle = FontStyles.Normal;
+            choiceDetails[i].color = new Color(1f, 1f, 1f, 0.85f);
+
+            Image pad = CreateImage("Boton", box.transform, padColors[i]);
+            pad.sprite = circleSprite;
+            pad.rectTransform.sizeDelta = new Vector2(46f, 46f);
+            pad.rectTransform.anchoredPosition = new Vector2(x - 62f, -200f);
+            CreateText("Letra", pad.transform, padLetters[i], 26f, new Vector2(0f, 1f), new Vector2(46f, 40f));
+            TMP_Text key = CreateText("Tecla", box.transform, "tecla " + keyLetters[i], 22f, new Vector2(x + 28f, -200f), new Vector2(140f, 40f));
+            key.alignment = TextAlignmentOptions.Left;
+            key.fontStyle = FontStyles.Normal;
+            key.color = new Color(1f, 1f, 1f, 0.7f);
+        }
+
+        Image timerBack = CreateImage("Tiempo", box.transform, new Color(1f, 1f, 1f, 0.12f));
+        timerBack.rectTransform.sizeDelta = new Vector2(640f, 8f);
+        timerBack.rectTransform.anchoredPosition = new Vector2(0f, -237f);
+        Image timerFill = CreateImage("Relleno", timerBack.transform, WheelCurrent);
+        choiceTimerBar = timerFill.rectTransform;
+        choiceTimerBar.anchorMin = Vector2.zero;
+        choiceTimerBar.anchorMax = Vector2.one;
+        choiceTimerBar.offsetMin = Vector2.zero;
+        choiceTimerBar.offsetMax = Vector2.zero;
+
+        TMP_Text hint = CreateText("Ayuda", box.transform,
+            "A / Enter: el marcado   ·   Al acabar la barra se pone el marcado   ·   No cuenta en el tiempo de la parada",
+            18f, new Vector2(0f, -262f), new Vector2(900f, 28f));
+        hint.fontStyle = FontStyles.Normal;
+        hint.color = new Color(1f, 1f, 1f, 0.5f);
     }
 
     private void BuildCarDiagram(Transform parent)

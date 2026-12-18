@@ -19,6 +19,9 @@ public sealed class PauseMenu : MonoBehaviour
 
     private GameObject root;
     private Button continueButton;
+    private Button optionsButton;
+    private GameObject pausePanel;
+    private OptionsPanel options;
     private float timeScaleBeforePause = 1f;
 
     // Por si Unity no recarga el código al darle a Play: la pausa nunca empieza activada.
@@ -52,6 +55,12 @@ public sealed class PauseMenu : MonoBehaviour
 
     private void Update()
     {
+        // Con Opciones abiertas, B / Esc cierran las opciones (no la pausa).
+        if (OptionsPanel.AnyOpen || OptionsPanel.LastClosedFrame == Time.frameCount)
+        {
+            return;
+        }
+
         Gamepad pad = Gamepad.current;
         bool togglePressed = (pad != null && pad.startButton.wasPressedThisFrame)
             || (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame);
@@ -97,9 +106,25 @@ public sealed class PauseMenu : MonoBehaviour
 
         AudioListener.pause = paused;
         root.SetActive(paused);
+        if (!paused && options != null)
+        {
+            options.Close();
+        }
+
+        pausePanel.SetActive(true);
 
         EventSystem eventSystem = EnsureEventSystem();
         eventSystem.SetSelectedGameObject(paused ? continueButton.gameObject : null);
+    }
+
+    private void OpenOptions()
+    {
+        pausePanel.SetActive(false);
+        options.Open(() =>
+        {
+            pausePanel.SetActive(true);
+            EnsureEventSystem().SetSelectedGameObject(optionsButton.gameObject);
+        });
     }
 
     private void RestartRace()
@@ -159,7 +184,8 @@ public sealed class PauseMenu : MonoBehaviour
         Stretch(shade.rectTransform);
 
         Image panel = CreateImage("Panel", root.transform, new Color(0.05f, 0.05f, 0.07f, 0.92f));
-        panel.rectTransform.sizeDelta = new Vector2(620f, 560f);
+        panel.rectTransform.sizeDelta = new Vector2(620f, 670f);
+        pausePanel = panel.gameObject;
 
         Image stripe = CreateImage("Franja", panel.transform, selectedColor);
         stripe.rectTransform.anchorMin = new Vector2(0f, 1f);
@@ -168,18 +194,22 @@ public sealed class PauseMenu : MonoBehaviour
         stripe.rectTransform.sizeDelta = new Vector2(0f, 10f);
 
         TMP_Text title = CreateText("Titulo", panel.transform, "PAUSA", 84f);
-        title.rectTransform.anchoredPosition = new Vector2(0f, 185f);
+        title.rectTransform.anchoredPosition = new Vector2(0f, 240f);
         title.rectTransform.sizeDelta = new Vector2(560f, 110f);
 
-        continueButton = CreateButton("Continuar", panel.transform, new Vector2(0f, 60f), () => SetPaused(false));
-        Button restartButton = CreateButton("Reiniciar carrera", panel.transform, new Vector2(0f, -50f), RestartRace);
-        Button menuButton = CreateButton("Menú principal", panel.transform, new Vector2(0f, -160f), GoToMainMenu);
-        LinkVertically(continueButton, restartButton, menuButton);
+        continueButton = CreateButton("Continuar", panel.transform, new Vector2(0f, 115f), () => SetPaused(false));
+        Button restartButton = CreateButton("Reiniciar carrera", panel.transform, new Vector2(0f, 5f), RestartRace);
+        optionsButton = CreateButton("Opciones", panel.transform, new Vector2(0f, -105f), OpenOptions);
+        Button menuButton = CreateButton("Menú principal", panel.transform, new Vector2(0f, -215f), GoToMainMenu);
+        LinkVertically(continueButton, restartButton, optionsButton, menuButton);
+
+        // Opciones (brillo, ayudas, sonido...) sin salir de la carrera.
+        options = OptionsPanel.Create(root.transform);
 
         TMP_Text hint = CreateText("Ayuda", panel.transform, "Start / Esc: continuar     A: elegir     B: volver", 24f);
         hint.fontStyle = FontStyles.Normal;
         hint.color = new Color(1f, 1f, 1f, 0.6f);
-        hint.rectTransform.anchoredPosition = new Vector2(0f, -245f);
+        hint.rectTransform.anchoredPosition = new Vector2(0f, -300f);
         hint.rectTransform.sizeDelta = new Vector2(580f, 40f);
     }
 

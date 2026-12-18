@@ -518,7 +518,8 @@ public sealed class ArcadeCarController : MonoBehaviour
 
         // Yendo hacia delante, la marcha atrás actúa como freno (como en un juego de F1).
         float reverseDrive = reverseInput;
-        float totalBrake = brakeInput;
+        // La frenada asistida (Opciones) solo suma freno; a 0 no cambia nada.
+        float totalBrake = Mathf.Max(brakeInput, BrakeAssistInput);
         if (reverseKeyBrakesWhenMoving && reverseInput > 0f && forwardSpeedKph > reverseEngageSpeedKph)
         {
             totalBrake = Mathf.Max(totalBrake, reverseInput);
@@ -1067,6 +1068,13 @@ public sealed class ArcadeCarController : MonoBehaviour
                 wheel.Tire.ResetWear();
             }
         }
+
+        // Neumáticos nuevos del tipo elegido para esta parada (soft, hard o lluvia).
+        CarTyreState tyreState = GetComponent<CarTyreState>();
+        if (tyreState != null)
+        {
+            tyreState.FitNextCompound();
+        }
     }
 
     public void SetPitStopHold(bool held)
@@ -1107,6 +1115,51 @@ public sealed class ArcadeCarController : MonoBehaviour
     public void SetRaceStartHold(bool held)
     {
         raceStartHeld = held;
+    }
+
+    // ---------- Ayudas del menú Opciones (solo el coche del jugador) ----------
+    // Freno que pide la frenada asistida (0..1). Lo pone RacingLineGuide; 0 = sin ayuda.
+    public float BrakeAssistInput { get; set; }
+
+    private bool inspectorAssistsSaved;
+    private bool inspectorAbs;
+    private float inspectorTractionSlip;
+    private float inspectorStability;
+    private bool inspectorVibration;
+    private float inspectorVibrationStrength;
+    private float inspectorSteerCurve;
+
+    // abs: 0/1. traction: 0 no, 1 lo del Inspector, 2 alto. stability: 0 no, 1 bajo, 2 alto.
+    // vibration: 0 no, 1 suave, 2 lo del Inspector, 3 fuerte. steering: 0 suave, 1 lo del Inspector, 2 rápida.
+    public void ApplyDrivingAssists(int abs, int traction, int stability, int vibration, int steering)
+    {
+        if (!inspectorAssistsSaved)
+        {
+            inspectorAssistsSaved = true;
+            inspectorAbs = antiLockBrakes;
+            inspectorTractionSlip = tractionControlSlip;
+            inspectorStability = stabilityAssist;
+            inspectorVibration = gamepadVibration;
+            inspectorVibrationStrength = gamepadVibrationStrength;
+            inspectorSteerCurve = gamepadSteerCurve;
+        }
+
+        antiLockBrakes = abs == 1;
+        tractionControlSlip = traction <= 0 ? 0f
+            : traction == 1 ? inspectorTractionSlip
+            : (inspectorTractionSlip > 0f ? inspectorTractionSlip * 0.5f : 0.15f);
+        stabilityAssist = stability <= 0 ? 0f : stability == 1 ? 0.35f : 0.8f;
+        gamepadVibration = vibration > 0 && inspectorVibration;
+        gamepadVibrationStrength = vibration == 1 ? inspectorVibrationStrength * 0.5f
+            : vibration >= 3 ? 1f
+            : inspectorVibrationStrength;
+        gamepadSteerCurve = steering <= 0 ? Mathf.Clamp(inspectorSteerCurve * 1.35f, 1f, 3f)
+            : steering == 1 ? inspectorSteerCurve
+            : Mathf.Clamp(inspectorSteerCurve * 0.75f, 1f, 3f);
+        if (!gamepadVibration)
+        {
+            StopRumble();
+        }
     }
 
     public void SetExternalInputMode(bool enabled)

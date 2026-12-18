@@ -8,6 +8,7 @@ public sealed class PitStopManager : MonoBehaviour
     private enum PlayerStopState
     {
         None,
+        Choosing,
         Playing,
         Finishing
     }
@@ -27,6 +28,8 @@ public sealed class PitStopManager : MonoBehaviour
     [SerializeField] private Vector3 entryZoneLocalPosition = Vector3.zero;
     [SerializeField] private Vector3 exitZoneLocalPosition = new Vector3(0f, 0f, 12f);
     [SerializeField] private Vector3 zoneSize = new Vector3(8f, 4f, 6f);
+    [Tooltip("Metros a cada lado de la línea entre la entrada y la salida que cuentan como pit lane. Solo se para en boxes ahí.")]
+    [SerializeField, Min(2f)] private float pitLaneHalfWidth = 8f;
 
     [Header("Player pit stop")]
     [SerializeField, Min(0.1f)] private float stopSpeedKph = 1f;
@@ -42,6 +45,14 @@ public sealed class PitStopManager : MonoBehaviour
     [SerializeField, Min(0.1f)] private float perfectStopSeconds = 4f;
     [Tooltip("Parada igual o más rápida que esto: 'buena'.")]
     [SerializeField, Min(0.1f)] private float goodStopSeconds = 6f;
+
+    [Header("Elección de neumáticos")]
+    [Tooltip("Al parar en boxes se elige entre los dos neumáticos que mejor van con el tiempo que hace.")]
+    [SerializeField] private bool offerTyreChoice = true;
+    [Tooltip("Segundos para elegir; al acabarse se pone el recomendado. No cuentan en el tiempo de la parada.")]
+    [SerializeField, Min(1f)] private float tyreChoiceSeconds = 6f;
+    [Tooltip("En seco se recomiendan blandos si quedan estas vueltas o menos; si quedan más, duros.")]
+    [SerializeField, Min(1)] private int softIfLapsLeftAtMost = 2;
 
     [Header("AI strategy")]
     [SerializeField, Range(0f, 100f)] private float aiWearPitThreshold = 45f;
@@ -71,8 +82,17 @@ public sealed class PitStopManager : MonoBehaviour
     private float stuckTimer;
     private float finishTimer;
     private float finishDuration;
+    private readonly TyreCompound[] tyreOptions = new TyreCompound[2];
+    private int recommendedTyre;
+    private int highlightedTyre;
+    private float choiceTimer;
 
     public bool IsPlayerStopping => playerState != PlayerStopState.None;
+
+    // El jugador está en el pit lane (entre la entrada y la salida), parado en su box o acaba de salir de él.
+    // PlayerTrackReset no deja volver a la pista mientras tanto: antes te sacaba de boxes al centro del circuito.
+    public bool IsPlayerInPitLane => playerState != PlayerStopState.None
+        || (playerInsidePitLane && playerCar != null && DistanceToPitLane(playerCar.transform.position) <= pitLaneHalfWidth);
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics()
@@ -85,7 +105,7 @@ public sealed class PitStopManager : MonoBehaviour
         CreateZone("PitEntryZone", entryZoneLocalPosition, false);
         CreateZone("PitExitZone", exitZoneLocalPosition, true);
         screen = gameObject.AddComponent<PitStopScreen>();
-        screen.Initialize(OnPromptPressed);
+        screen.Initialize(OnPromptPressed, ChooseTyre);
     }
 
     private void Start()
@@ -125,12 +145,27 @@ public sealed class PitStopManager : MonoBehaviour
         switch (playerState)
         {
             case PlayerStopState.None:
-                if (playerInsidePitLane && !playerServiceCompletedInLane
-                    && playerCar != null && playerCar.CurrentSpeedKph <= stopSpeedKph)
+                if (playerInsidePitLane && playerCar != null)
                 {
-                    BeginPlayerStop();
+                    float distance = DistanceToPitLane(playerCar.transform.position);
+                    if (distance > pitLaneHalfWidth * 3f)
+                    {
+                        // Se ha ido del pit lane sin pasar por la salida (o ha vuelto a la pista con el botón):
+                        // ya no está en boxes y no se le para en medio del circuito.
+                        playerInsidePitLane = false;
+                        playerServiceCompletedInLane = false;
+                    }
+                    else if (!playerServiceCompletedInLane && distance <= pitLaneHalfWidth
+                        && playerCar.CurrentSpeedKph <= stopSpeedKph)
+                    {
+                        BeginPlayerStop();
+                    }
                 }
 
+                break;
+
+            case PlayerStopState.Choosing:
+                UpdateTyreChoice();
                 break;
 
             case PlayerStopState.Playing:
@@ -200,6 +235,110 @@ public sealed class PitStopManager : MonoBehaviour
     private void BeginPlayerStop()
     {
         playerCar.SetPitStopHold(true);
+        CarTyreState tyreState = playerCar.GetComponent<CarTyreState>();
+        if (offerTyreChoice && tyreState != null)
+        {
+            // Primero se eligen los neumáticos; el cronómetro de la parada empieza después.
+            string reason = BestTyresForWeather(out recommendedTyre);
+            highlightedTyre = recommendedTyre;
+            if (tyreState.NextChosenByPlayer)
+            {
+                // Si ya lo había elegido con T durante la carrera y es una de las dos opciones, sale marcado ese.
+                if (tyreOptions[0] == tyreState.NextCompound) highlightedTyre = 0;
+                else if (tyreOptions[1] == tyreState.NextCompound) highlightedTyre = 1;
+            }
+
+            choiceTimer = tyreChoiceSeconds;
+            playerState = PlayerStopState.Choosing;
+            screen.ShowTyreChoice(tyreOptions, recommendedTyre, highlightedTyre, reason);
+            return;
+        }
+
+        StartWheelMinigame();
+    }
+
+    // ---------- Elección de neumáticos ----------
+
+    // Los dos neumáticos que mejor van con el tiempo que hace ahora (tyreOptions) y cuál se recomienda.
+    private string BestTyresForWeather(out int recommended)
+    {
+        float wetness = RaceWeather.CurrentWetness;
+        float rain = RaceWeather.CurrentRain;
+        if (wetness >= 0.45f || rain >= 0.4f)
+        {
+            tyreOptions[0] = TyreCompound.Wet;
+            tyreOptions[1] = TyreCompound.Soft;
+            recommended = 0;
+            return rain >= 0.4f ? "Está lloviendo" : "Pista mojada";
+        }
+
+        if (wetness >= 0.15f || rain >= 0.05f)
+        {
+            // Entre medias: blandos o de lluvia según vaya a más (llueve) o a menos (se seca).
+            tyreOptions[0] = TyreCompound.Soft;
+            tyreOptions[1] = TyreCompound.Wet;
+            recommended = rain >= 0.05f ? 1 : 0;
+            return rain >= 0.05f ? "Empieza a llover" : "La pista se está secando";
+        }
+
+        tyreOptions[0] = TyreCompound.Soft;
+        tyreOptions[1] = TyreCompound.Hard;
+        int lapsLeft = raceHud != null ? Mathf.Max(1, raceHud.TotalLaps - raceHud.CurrentLap + 1) : 99;
+        recommended = lapsLeft <= softIfLapsLeftAtMost ? 0 : 1;
+        return lapsLeft < 99
+            ? $"Pista seca  ·  Queda{(lapsLeft == 1 ? "" : "n")} {lapsLeft} vuelta{(lapsLeft == 1 ? "" : "s")}"
+            : "Pista seca";
+    }
+
+    private void UpdateTyreChoice()
+    {
+        if (PauseMenu.IsPaused)
+        {
+            return;
+        }
+
+        choiceTimer -= Time.deltaTime;
+        int pressed = ReadPromptButton();
+        Keyboard keyboard = Keyboard.current;
+        bool confirm = pressed == PitStopScreen.ButtonSouth
+            || (keyboard != null && (keyboard.enterKey.wasPressedThisFrame || keyboard.spaceKey.wasPressedThisFrame));
+        if (pressed == PitStopScreen.ButtonWest)
+        {
+            ChooseTyre(0);
+        }
+        else if (pressed == PitStopScreen.ButtonEast)
+        {
+            ChooseTyre(1);
+        }
+        else if (confirm || choiceTimer <= 0f)
+        {
+            ChooseTyre(highlightedTyre);
+        }
+        else
+        {
+            screen.UpdateTyreChoice(highlightedTyre, Mathf.Clamp01(choiceTimer / tyreChoiceSeconds));
+        }
+    }
+
+    // También lo llama la pantalla al hacer clic en una de las dos opciones.
+    private void ChooseTyre(int option)
+    {
+        if (playerState != PlayerStopState.Choosing || PauseMenu.IsPaused)
+        {
+            return;
+        }
+
+        CarTyreState tyreState = playerCar.GetComponent<CarTyreState>();
+        if (tyreState != null)
+        {
+            tyreState.SetNextCompound(tyreOptions[Mathf.Clamp(option, 0, 1)]);
+        }
+
+        StartWheelMinigame();
+    }
+
+    private void StartWheelMinigame()
+    {
         playerState = PlayerStopState.Playing;
         promptIndex = 0;
         misses = 0;
@@ -316,7 +455,7 @@ public sealed class PitStopManager : MonoBehaviour
     public bool OnAIReachedPit(ArcadeWaypointAI ai, ArcadeCarController car)
     {
         if (ai == null || car == null || activeAI != null
-            || !aiCarsHeadingToPit.Contains(car) || aiCarsAlreadyServiced.Contains(car))
+            || !aiCarsHeadingToPit.Contains(car) || (aiCarsAlreadyServiced.Contains(car) && !NeedsTyreChangeForWeather(car)))
         {
             return false;
         }
@@ -380,7 +519,7 @@ public sealed class PitStopManager : MonoBehaviour
         foreach (ArcadeWaypointAI ai in aiDrivers)
         {
             ArcadeCarController car = ai != null ? ai.GetComponent<ArcadeCarController>() : null;
-            if (car == null || aiCarsAlreadyServiced.Contains(car) || !ShouldAIStop(car))
+            if (car == null || (aiCarsAlreadyServiced.Contains(car) && !NeedsTyreChangeForWeather(car)) || !ShouldAIStop(car))
             {
                 continue;
             }
@@ -393,11 +532,37 @@ public sealed class PitStopManager : MonoBehaviour
 
     private bool ShouldAIStop(ArcadeCarController car)
     {
+        // Si ya paró, solo vuelve a parar por el tiempo (o si se le acaban las ruedas).
+        if (aiCarsAlreadyServiced.Contains(car))
+        {
+            return NeedsTyreChangeForWeather(car);
+        }
+
         return car.AverageTireWearPercent >= aiWearPitThreshold
-            || (raceHud != null && raceHud.CurrentLap >= aiStrategyLap);
+            || (raceHud != null && raceHud.CurrentLap >= aiStrategyLap)
+            || NeedsTyreChangeForWeather(car);
+    }
+
+    // Slicks con la pista mojada o de lluvia con la pista seca: hay que parar aunque ya haya parado antes.
+    private static bool NeedsTyreChangeForWeather(ArcadeCarController car)
+    {
+        CarTyreState tyres = car != null ? car.GetComponent<CarTyreState>() : null;
+        return tyres != null && tyres.WrongForConditions;
     }
 
     // ---------- Zonas ----------
+
+    // Distancia (en planta) a la línea que va de la entrada a la salida del pit lane.
+    private float DistanceToPitLane(Vector3 position)
+    {
+        Vector3 entry = transform.TransformPoint(entryZoneLocalPosition);
+        Vector3 exit = transform.TransformPoint(exitZoneLocalPosition);
+        Vector2 a = new Vector2(entry.x, entry.z);
+        Vector2 ab = new Vector2(exit.x, exit.z) - a;
+        Vector2 p = new Vector2(position.x, position.z);
+        float t = ab.sqrMagnitude > 0.0001f ? Mathf.Clamp01(Vector2.Dot(p - a, ab) / ab.sqrMagnitude) : 0f;
+        return Vector2.Distance(p, a + ab * t);
+    }
 
     private void CreateZone(string zoneName, Vector3 localPosition, bool isExit)
     {

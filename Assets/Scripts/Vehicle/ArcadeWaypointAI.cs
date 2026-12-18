@@ -92,6 +92,7 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     private bool pitStopHeld;
     private bool approachingPitEntry;
     private Transform pitTarget;
+    private CarTyreState tyreState;
     private bool pitApproachPointReached;
     private bool leavingPitLane;
     private Vector3 pitLaneDirection = Vector3.forward;
@@ -147,6 +148,13 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             Debug.LogError("ArcadeWaypointAI needs an ArcadeCarController on the same car.", this);
             enabled = false;
             return;
+        }
+
+        // Dificultad de los rivales elegida en el menú (Normal = lo del Inspector).
+        if (GameSettings.RaceSettingsPending)
+        {
+            int level = GameSettings.RaceDifficulty;
+            baseDifficulty = level <= 0 ? 0.3f : level == 2 ? 0.85f : level >= 3 ? 1f : baseDifficulty;
         }
 
         effectiveDifficulty = Mathf.Clamp01(
@@ -372,7 +380,7 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
 
         float paceNoise = (Mathf.PerlinNoise(Time.time * 0.05f, paceSeed) * 2f - 1f) * paceVariation;
         float paceFactor = Mathf.Lerp(slowestPaceFactor, 1f, effectiveDifficulty) * racingSpeedMultiplier * (1f + paceNoise);
-        float targetSpeedKph = Mathf.Min(lineSpeedKph * paceFactor, trafficSpeedCapKph);
+        float targetSpeedKph = Mathf.Min(lineSpeedKph * paceFactor * ConditionsSpeedFactor(target), trafficSpeedCapKph);
         if (pitTarget != null && approachingPitEntry)
         {
             // Va a boxes: frena con tiempo para llegar a la entrada a la velocidad del pit lane.
@@ -698,6 +706,29 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
                 pitLaneLeaveStart = position;
             }
         }
+    }
+
+    // Con menos agarre (lluvia, neumáticos fríos o que no tocan) va más despacio: la velocidad de paso por curva
+    // va con la raíz del agarre. Con slicks frena antes de los charcos para no hacer aquaplaning.
+    private float ConditionsSpeedFactor(Vector3 target)
+    {
+        if (tyreState == null)
+        {
+            tyreState = GetComponent<CarTyreState>();
+            if (tyreState == null)
+            {
+                return 1f;
+            }
+        }
+
+        float factor = Mathf.Sqrt(Mathf.Clamp(tyreState.GripFactor, 0.3f, 1f));
+        if (RaceWeather.PuddleDepthAt(target) > 0.15f)
+        {
+            // Por un charco se levanta el pie: mucho con slicks, un poco con los de lluvia.
+            factor *= tyreState.Compound == TyreCompound.Wet ? 0.9f : 0.75f;
+        }
+
+        return factor;
     }
 
     private bool IsPitEntryClose()

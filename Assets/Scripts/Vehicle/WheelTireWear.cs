@@ -25,8 +25,23 @@ public sealed class WheelTireWear : MonoBehaviour
     private bool originalFrictionCaptured;
     // Lo pone ArcadeCarController para los derrapes (freno de mano, acelerón). 1 = agarre normal.
     private float sidewaysGripModifier = 1f;
+    // Lo pone CarTyreState: tipo de neumático, temperatura y pista mojada (agarre), su desgaste, y agarre en charcos.
+    private float conditionsGrip = 1f;
+    private float conditionsWear = 1f;
+    private float puddleGrip = 1f;
 
     public float WearPercent => wearPercent;
+    // Deslizamiento de la rueda en el último paso (para calentar el neumático).
+    public float CurrentSlip { get; private set; }
+    // 0 = seco, 1 = en lo más hondo de un charco.
+    public float PuddleDepth { get; private set; }
+
+    public void SetConditions(float gripMultiplier, float wearMultiplier, float gripInPuddle)
+    {
+        conditionsGrip = Mathf.Clamp(gripMultiplier, 0.05f, 2f);
+        conditionsWear = Mathf.Max(0f, wearMultiplier);
+        puddleGrip = Mathf.Clamp(gripInPuddle, 0.05f, 1f);
+    }
 
     public void SetSidewaysGripModifier(float modifier)
     {
@@ -65,9 +80,11 @@ public sealed class WheelTireWear : MonoBehaviour
             currentSurfaceGripMultiplier = currentSurface != null ? currentSurface.GripMultiplier : 1f;
 
             float slip = Mathf.Max(Mathf.Abs(hit.forwardSlip), Mathf.Abs(hit.sidewaysSlip));
+            CurrentSlip = slip;
+            PuddleDepth = RaceWeather.PuddleDepthAt(hit.point);
             float wearFactor = Mathf.InverseLerp(slipThreshold, Mathf.Max(slipThreshold + 0.01f, fullWearSlip), slip);
             float surfaceWearMultiplier = currentSurface != null ? currentSurface.WearMultiplier : 1f;
-            wearPercent = Mathf.Clamp(wearPercent + wearFactor * wearPerSecond * surfaceWearMultiplier * Time.fixedDeltaTime, 0f, 100f);
+            wearPercent = Mathf.Clamp(wearPercent + wearFactor * wearPerSecond * surfaceWearMultiplier * conditionsWear * Time.fixedDeltaTime, 0f, 100f);
 
             // Solo se limpia rodando; parado el neumático sigue sucio.
             float dirtGain = currentSurface != null ? currentSurface.DirtPerSecond : 0f;
@@ -79,6 +96,8 @@ public sealed class WheelTireWear : MonoBehaviour
         {
             currentSurface = null;
             currentSurfaceGripMultiplier = 1f;
+            CurrentSlip = 0f;
+            PuddleDepth = 0f;
         }
 
         UpdateGrip();
@@ -124,7 +143,9 @@ public sealed class WheelTireWear : MonoBehaviour
         float wearFactor = wearPercent / 100f;
         currentGripMultiplier = Mathf.Lerp(1f, minimumGripMultiplier, wearFactor)
             * Mathf.Lerp(1f, dirtyGripMultiplier, dirtLevel)
-            * currentSurfaceGripMultiplier;
+            * currentSurfaceGripMultiplier
+            * conditionsGrip
+            * Mathf.Lerp(1f, puddleGrip, PuddleDepth);
 
         WheelFrictionCurve forwardFriction = originalForwardFriction;
         forwardFriction.stiffness = originalForwardFriction.stiffness * currentGripMultiplier;

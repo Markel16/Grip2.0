@@ -17,6 +17,8 @@ public sealed class FastestLapPopup : MonoBehaviour
     private CanvasGroup group;
     private TMP_Text nameText;
     private TMP_Text timeText;
+    private Image stripe;
+    private TMP_Text stripeTitle;
     private float timer = -1f;
 
     public void Show(string driverName, float lapTime, bool isPlayer)
@@ -26,8 +28,34 @@ public sealed class FastestLapPopup : MonoBehaviour
             Build();
         }
 
+        stripe.color = FastestLapColor;
+        stripeTitle.text = "VUELTA\nRÁPIDA";
+        nameText.lineSpacing = 0f;
+        nameText.rectTransform.offsetMax = new Vector2(-170f, 0f);
         nameText.text = driverName;
         timeText.text = RaceHudController.FormatLapTime(lapTime);
+        root.SetActive(true);
+        timer = 0f;
+        Animate();
+    }
+
+    // Mismo cartel para otros avisos (el tiempo: "EMPIEZA A LLOVER"...): título en la franja de color, mensaje y una
+    // línea pequeña debajo con el consejo.
+    public void ShowMessage(string title, string message, string detail, Color color)
+    {
+        if (root == null)
+        {
+            Build();
+        }
+
+        stripe.color = color;
+        stripeTitle.text = title;
+        nameText.rectTransform.offsetMax = new Vector2(-18f, 0f);
+        nameText.lineSpacing = -6f;
+        nameText.text = string.IsNullOrEmpty(detail)
+            ? message
+            : $"{message}\n<size=66%><color=#{ColorUtility.ToHtmlStringRGB(color)}>{detail}</color></size>";
+        timeText.text = "";
         root.SetActive(true);
         timer = 0f;
         Animate();
@@ -100,14 +128,14 @@ public sealed class FastestLapPopup : MonoBehaviour
         background.raycastTarget = false;
 
         // Franja morada a la izquierda con el título, como en la tele.
-        Image stripe = CreateImage("Franja", banner, FastestLapColor);
+        stripe = CreateImage("Franja", banner, FastestLapColor);
         stripe.rectTransform.anchorMin = new Vector2(0f, 0f);
         stripe.rectTransform.anchorMax = new Vector2(0f, 1f);
         stripe.rectTransform.pivot = new Vector2(0f, 0.5f);
         stripe.rectTransform.sizeDelta = new Vector2(170f, 0f);
-        TMP_Text title = CreateText("Titulo", stripe.rectTransform, "VUELTA\nRÁPIDA", 24f, Color.white, TextAlignmentOptions.Center);
-        title.fontStyle = FontStyles.Bold | FontStyles.Italic;
-        title.lineSpacing = -16f;
+        stripeTitle = CreateText("Titulo", stripe.rectTransform, "VUELTA\nRÁPIDA", 24f, Color.white, TextAlignmentOptions.Center);
+        stripeTitle.fontStyle = FontStyles.Bold | FontStyles.Italic;
+        stripeTitle.lineSpacing = -16f;
 
         nameText = CreateText("Piloto", banner, "", 30f, Color.white, TextAlignmentOptions.Left);
         nameText.fontStyle = FontStyles.Bold;

@@ -89,8 +89,11 @@ public sealed class CarFollowCamera : MonoBehaviour
     [Tooltip("Velocidad a la que los efectos llegan a su máximo.")]
     [SerializeField, Min(1f)] private float fullEffectSpeedKph = 160f;
     [SerializeField, Min(0f)] private float speedEffectSmoothing = 3f;
-    [Tooltip("Grados que se abre el campo de visión a máxima velocidad.")]
-    [SerializeField, Min(0f)] private float extraFieldOfViewAtSpeed = 18f;
+    // Antes se abría 18° de forma lineal desde parado y parecía ojo de pez: ahora menos, y solo a partir de cierta velocidad.
+    [Tooltip("Grados que se abre el campo de visión a máxima velocidad (antes 18, demasiado: ojo de pez).")]
+    [SerializeField, Min(0f)] private float extraFieldOfViewAtTopSpeed = 8f;
+    [Tooltip("Por debajo de esta velocidad el campo de visión no se abre. Desde aquí hasta Full Effect Speed se abre de forma suave.")]
+    [SerializeField, Min(0f)] private float fieldOfViewStartSpeedKph = 50f;
     [Tooltip("Metros extra que la cámara se aleja a máxima velocidad (solo Chase).")]
     [SerializeField, Min(0f)] private float extraDistanceAtSpeed = 1.5f;
     [Tooltip("Metros que la cámara baja a máxima velocidad (solo Chase).")]
@@ -267,7 +270,7 @@ public sealed class CarFollowCamera : MonoBehaviour
         transform.SetPositionAndRotation(
             smoothedPosition + GetShakeOffset(view.speedEffectScale),
             smoothedRotation * Quaternion.Euler(0f, 0f, viewLean));
-        followCamera.fieldOfView = view.fieldOfView + extraFieldOfViewAtSpeed * speedFactor * view.speedEffectScale;
+        followCamera.fieldOfView = view.fieldOfView + extraFieldOfViewAtTopSpeed * FieldOfViewFactor() * view.speedEffectScale;
     }
 
     // Fuera de Play: deja la cámara en la vista inicial detrás del coche, sin suavizado ni efectos.
@@ -450,6 +453,14 @@ public sealed class CarFollowCamera : MonoBehaviour
         float yawRate = targetBody != null ? targetBody.angularVelocity.y : 0f;
         float targetLean = Mathf.Clamp(-yawRate * leanPerYawRate * speedFactor, -maximumLeanDegrees, maximumLeanDegrees);
         lean = Mathf.Lerp(lean, targetLean, Blend(leanSmoothing, deltaTime));
+    }
+
+    // 0 por debajo de Field Of View Start Speed, sube suave (sin escalón) hasta 1 a Full Effect Speed.
+    private float FieldOfViewFactor()
+    {
+        float smoothedSpeedKph = speedFactor * fullEffectSpeedKph;
+        float t = Mathf.InverseLerp(fieldOfViewStartSpeedKph, fullEffectSpeedKph, smoothedSpeedKph);
+        return t * t * (3f - 2f * t);
     }
 
     private Vector3 GetShakeOffset(float scale)

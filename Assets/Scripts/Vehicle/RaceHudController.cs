@@ -54,6 +54,13 @@ public sealed class RaceHudController : MonoBehaviour
     [SerializeField] private Color criticalTireColor = new Color(0.9f, 0.2f, 0.18f);
     [SerializeField, Range(0f, 1f)] private float wornThreshold = 0.5f;
     [SerializeField, Range(0f, 1f)] private float criticalThreshold = 0.8f;
+    [Tooltip("Panel de neumáticos estilo F1 (el coche visto desde arriba con el % de cada rueda) y gasolina con barra. "
+        + "Desmárcalo para usar los cuadrados y el texto que hay en el InfoPanel de la escena.")]
+    [SerializeField] private bool f1TyreHud = true;
+
+    [Header("Tiempo")]
+    [Tooltip("Lluvia, temperatura, charcos y tipos de neumático (soft, hard, lluvia). Se configura en el componente RaceWeather que se añade solo.")]
+    [SerializeField] private bool useWeather = true;
 
     private int currentLap = 1;
     private int currentPosition;
@@ -68,6 +75,9 @@ public sealed class RaceHudController : MonoBehaviour
     private RaceTracker.Entry playerEntry;
     private FastestLapPopup fastestLapPopup;
     private Vector2 fittedNamePanelSize;
+    private TyreFuelHud tyreFuelHud;
+    private RaceWeather weather;
+    private TMP_Text weatherText;
     private Color lastLapColor = Color.white;
     private readonly System.Collections.Generic.List<StandingsRow> rows = new System.Collections.Generic.List<StandingsRow>();
     private RectTransform rowsContainer;
@@ -120,6 +130,12 @@ public sealed class RaceHudController : MonoBehaviour
             return;
         }
 
+        // Vueltas elegidas en el menú de circuitos (solo si la carrera se ha lanzado desde el menú).
+        if (GameSettings.RaceSettingsPending)
+        {
+            totalLaps = GameSettings.RaceLaps;
+        }
+
         totalLaps = Mathf.Max(1, totalLaps);
         currentLap = Mathf.Clamp(currentLap, 1, totalLaps);
         if (speedText == null)
@@ -137,6 +153,7 @@ public sealed class RaceHudController : MonoBehaviour
         tracker = GetComponent<RaceTracker>() != null ? GetComponent<RaceTracker>() : gameObject.AddComponent<RaceTracker>();
         fastestLapPopup = GetComponent<FastestLapPopup>() != null ? GetComponent<FastestLapPopup>() : gameObject.AddComponent<FastestLapPopup>();
         SetUpStandingsPanel();
+        SetUpTyreFuelHud();
 
         RefreshHud();
     }
@@ -181,8 +198,7 @@ public sealed class RaceHudController : MonoBehaviour
             return;
         }
 
-        int speed = Mathf.RoundToInt(playerCar.CurrentSpeedKph);
-        speedText.text = $"{speed}<size=50%> km/h</size>";
+        speedText.text = GameSettings.FormatSpeed(playerCar.CurrentSpeedKph);
     }
 
     private void Start()
@@ -199,10 +215,25 @@ public sealed class RaceHudController : MonoBehaviour
             playerCar.gameObject.AddComponent<PlayerTrackReset>();
         }
 
+        // Tiempo de la carrera (lluvia, temperatura, charcos) y neumáticos de todos los coches.
+        if (useWeather)
+        {
+            weather = GetComponent<RaceWeather>() != null ? GetComponent<RaceWeather>() : gameObject.AddComponent<RaceWeather>();
+            weather.Configure(playerCar);
+        }
+
+        // Ayudas del menú Opciones (ABS, tracción, trazada, frenada asistida...), brillo y sonido.
+        GameSettingsApplier.SetUpRace(playerCar);
+
         if (!useStartLights)
         {
             raceStarted = true;
             tracker.StartRace();
+            if (weather != null)
+            {
+                weather.StartRace();
+            }
+
             return;
         }
 
@@ -230,6 +261,11 @@ public sealed class RaceHudController : MonoBehaviour
         if (tracker != null)
         {
             tracker.StartRace();
+        }
+
+        if (weather != null)
+        {
+            weather.StartRace();
         }
     }
 
@@ -388,6 +424,7 @@ public sealed class RaceHudController : MonoBehaviour
         RefreshFuel();
         RefreshTireWear();
         RefreshSpeed();
+        RefreshWeather();
     }
 
     private void RefreshPosition()
@@ -411,6 +448,7 @@ public sealed class RaceHudController : MonoBehaviour
 
         float capacity = Mathf.Max(0.1f, playerCar.FuelCapacityLiters);
         float remaining = Mathf.Clamp(playerCar.FuelRemainingLiters, 0f, capacity);
+        tyreFuelHud?.SetFuel(remaining, capacity);
 
         if (fuelSlider != null)
         {
@@ -432,6 +470,12 @@ public sealed class RaceHudController : MonoBehaviour
         float frontRightWear = GetWear(frontRightTire);
         float rearLeftWear = GetWear(rearLeftTire);
         float rearRightWear = GetWear(rearRightTire);
+        tyreFuelHud?.SetTyres(frontLeftWear, frontRightWear, rearLeftWear, rearRightWear);
+        CarTyreState playerTyres = playerCar != null ? playerCar.GetComponent<CarTyreState>() : null;
+        if (tyreFuelHud != null && playerTyres != null)
+        {
+            tyreFuelHud.SetCompound(playerTyres.Compound, playerTyres.NextCompound, playerTyres.TemperatureC, playerTyres.TemperatureState);
+        }
 
         SetIndicator(frontLeftIndicator, frontLeftWear);
         SetIndicator(frontRightIndicator, frontRightWear);
@@ -536,13 +580,96 @@ public sealed class RaceHudController : MonoBehaviour
         Vector3 panelScale = namePanel.localScale;
         float scaleX = Mathf.Abs(panelScale.x) > 0.001f ? panelScale.x : 1f;
         float scaleY = Mathf.Abs(panelScale.y) > 0.001f ? panelScale.y : 1f;
+        // A la izquierda el nombre; a la derecha el tiempo (SECO / LLUVIA y la temperatura de la pista).
+        float visualWidth = panelRect.width * scaleX;
+        float visualHeight = panelRect.height * scaleY;
+        float nameWidth = Mathf.Max(10f, visualWidth * 0.6f - 16f);
+        float weatherWidth = Mathf.Max(10f, visualWidth * 0.4f - 14f);
         nameRect.anchorMin = new Vector2(0.5f, 0.5f);
         nameRect.anchorMax = new Vector2(0.5f, 0.5f);
         nameRect.pivot = new Vector2(0.5f, 0.5f);
         nameRect.localScale = new Vector3(1f / scaleX, 1f / scaleY, 1f);
-        nameRect.sizeDelta = new Vector2(Mathf.Max(10f, panelRect.width * scaleX - 26f), panelRect.height * scaleY);
-        // Un poco desplazado a la derecha: más margen a la izquierda (en unidades del panel).
-        nameRect.anchoredPosition = new Vector2(2f / scaleX, 0f);
+        nameRect.sizeDelta = new Vector2(nameWidth, visualHeight);
+        nameRect.anchoredPosition = new Vector2((-visualWidth * 0.5f + 14f + nameWidth * 0.5f) / scaleX, 0f);
+
+        if (weatherText == null)
+        {
+            GameObject weatherObject = new GameObject("TiempoText", typeof(RectTransform));
+            weatherObject.transform.SetParent(namePanel, false);
+            TextMeshProUGUI text = weatherObject.AddComponent<TextMeshProUGUI>();
+            text.font = circuitNameText.font;
+            text.fontSize = 20f;
+            text.alignment = TextAlignmentOptions.MidlineRight;
+            text.textWrappingMode = TextWrappingModes.NoWrap;
+            text.lineSpacing = -8f;
+            text.raycastTarget = false;
+            weatherText = text;
+        }
+
+        RectTransform weatherRect = weatherText.rectTransform;
+        weatherRect.anchorMin = new Vector2(0.5f, 0.5f);
+        weatherRect.anchorMax = new Vector2(0.5f, 0.5f);
+        weatherRect.pivot = new Vector2(0.5f, 0.5f);
+        weatherRect.localScale = new Vector3(1f / scaleX, 1f / scaleY, 1f);
+        weatherRect.sizeDelta = new Vector2(weatherWidth, visualHeight);
+        weatherRect.anchoredPosition = new Vector2((visualWidth * 0.5f - 12f - weatherWidth * 0.5f) / scaleX, 0f);
+    }
+
+    private void RefreshWeather()
+    {
+        if (weatherText == null)
+        {
+            return;
+        }
+
+        if (weather == null)
+        {
+            weatherText.text = "";
+            return;
+        }
+
+        weatherText.text = $"<b><color=#{ColorUtility.ToHtmlStringRGB(weather.StateColor)}>{weather.StateLabel}</color></b>\n"
+            + $"<size=80%>Pista {RaceWeather.CurrentTrackTemperature:F0}°C</size>";
+    }
+
+    // Cambia los cuadrados de las ruedas y el texto de gasolina del InfoPanel por el panel estilo F1 (TyreFuelHud).
+    private void SetUpTyreFuelHud()
+    {
+        if (!f1TyreHud)
+        {
+            return;
+        }
+
+        Component reference = frontLeftIndicator != null ? frontLeftIndicator
+            : tireWearText != null ? tireWearText
+            : fuelText != null ? fuelText : (Component)fuelSlider;
+        RectTransform infoPanel = reference != null ? reference.transform.parent as RectTransform : null;
+        if (infoPanel == null)
+        {
+            Canvas canvas = lapsText != null ? lapsText.canvas : GetComponentInParent<Canvas>();
+            infoPanel = canvas != null ? FindChildByPrefix(canvas.rootCanvas.transform, "InfoPanel") as RectTransform : null;
+        }
+
+        if (infoPanel == null)
+        {
+            return;
+        }
+
+        // Lo antiguo se oculta (sigue en la escena: al desmarcar F1 Tyre Hud vuelve a verse).
+        Component[] oldElements = { frontLeftIndicator, frontRightIndicator, rearLeftIndicator, rearRightIndicator, tireWearText, fuelText, fuelSlider };
+        foreach (Component element in oldElements)
+        {
+            if (element != null && element.transform.IsChildOf(infoPanel))
+            {
+                element.gameObject.SetActive(false);
+            }
+        }
+
+        DarkenPanel(infoPanel);
+        TMP_Text style = lapsText != null ? lapsText : positionText;
+        tyreFuelHud = new TyreFuelHud();
+        tyreFuelHud.Build(infoPanel, style != null ? style.font : null,
+            freshTireColor, wornTireColor, criticalTireColor, wornThreshold, criticalThreshold);
     }
 
     private void DarkenPanel(RectTransform panel)
