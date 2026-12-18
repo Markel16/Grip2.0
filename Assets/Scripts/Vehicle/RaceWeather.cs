@@ -99,6 +99,8 @@ public sealed class RaceWeather : MonoBehaviour
     public static RaceWeather Instance => instance;
     public static float CurrentRain => instance != null ? instance.rain : 0f;
     public static float CurrentWetness => instance != null ? instance.wetness : 0f;
+    // Nubes (0 = despejado, 1 = cubierto). Lo usa RaceLighting para el cielo y la luz.
+    public static float CurrentCloud => instance != null ? instance.cloud : 0f;
     public static float CurrentTrackTemperature => instance != null ? instance.trackTemperature : 34f;
     public static float CurrentAirTemperature => instance != null ? instance.airTemperature : 24f;
 
@@ -182,7 +184,12 @@ public sealed class RaceWeather : MonoBehaviour
         BuildPuddles();
         if (rainVisuals)
         {
-            CaptureLighting();
+            // Con RaceLighting, la luz y el cielo los lleva él; aquí solo la lluvia.
+            if (!RaceLighting.Active)
+            {
+                CaptureLighting();
+            }
+
             BuildRain();
         }
 
@@ -535,7 +542,7 @@ public sealed class RaceWeather : MonoBehaviour
 
     private void RestoreLighting()
     {
-        if (!rainVisuals)
+        if (!rainVisuals || RaceLighting.Active)
         {
             return;
         }
@@ -595,6 +602,11 @@ public sealed class RaceWeather : MonoBehaviour
         {
             ParticleSystem.EmissionModule emission = rainParticles.emission;
             emission.rateOverTime = rain * 3000f;
+        }
+
+        if (RaceLighting.Active)
+        {
+            return;
         }
 
         if (sun != null)

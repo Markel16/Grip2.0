@@ -16,6 +16,8 @@ public sealed class RaceHudController : MonoBehaviour
     [SerializeField, Min(0f)] private float minimumLapTimeSeconds = 2f;
     [Tooltip("Empieza la carrera con el semáforo de salida estilo F1 (se crea solo). El tiempo de vuelta no corre hasta que se apagan las luces.")]
     [SerializeField] private bool useStartLights = true;
+    [Tooltip("Cielo, sol y colores propios (RaceLighting) en vez de la iluminación por defecto de Unity.")]
+    [SerializeField] private bool useCustomLighting = true;
     [Tooltip("Oculta el HUD de carrera mientras está el semáforo y lo muestra con un fundido al apagarse las luces.")]
     [SerializeField] private bool hideHudDuringStartLights = true;
     [SerializeField, Min(0f)] private float hudFadeInSeconds = 0.5f;
@@ -141,6 +143,12 @@ public sealed class RaceHudController : MonoBehaviour
         if (speedText == null)
         {
             speedText = CreateSpeedText();
+        }
+
+        // Iluminación propia (cielo, sol, gradación de color y lluvia nublada) en lugar de la de Unity.
+        if (useCustomLighting && FindAnyObjectByType<RaceLighting>() == null)
+        {
+            gameObject.AddComponent<RaceLighting>();
         }
 
         // Menú de pausa (Start / Escape): se crea solo en cada circuito.
