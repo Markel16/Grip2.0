@@ -101,6 +101,10 @@ public sealed class RaceHudController : MonoBehaviour
 
     public int CurrentLap => currentLap;
     public int TotalLaps => totalLaps;
+    public RaceTracker Tracker => tracker;
+    public ArcadeCarController PlayerCar => playerCar;
+    public bool RaceFinished => raceFinished;
+    public string CircuitDisplayName => string.IsNullOrWhiteSpace(circuitName) ? NiceSceneName() : circuitName;
 
     // Devuelve el HUD que está funcionando. En las escenas hay un segundo RaceHudController desactivado;
     // FindAnyObjectByType puede devolver ese según el orden de carga y entonces el HUD bueno no se entera de la salida.
@@ -132,6 +136,10 @@ public sealed class RaceHudController : MonoBehaviour
             return;
         }
 
+        // Rivales de la parrilla (los que se eligen en el menú) y puestos de salida. Tiene que ser aquí, en Awake:
+        // el contador de vueltas, el semáforo, el tiempo y la IA buscan los coches en su Start.
+        RaceGrid.Build(playerCar);
+
         // Vueltas elegidas en el menú de circuitos (solo si la carrera se ha lanzado desde el menú).
         if (GameSettings.RaceSettingsPending)
         {
@@ -149,6 +157,12 @@ public sealed class RaceHudController : MonoBehaviour
         if (useCustomLighting && FindAnyObjectByType<RaceLighting>() == null)
         {
             gameObject.AddComponent<RaceLighting>();
+        }
+
+        // Podio y resultados al terminar la carrera.
+        if (GetComponent<RaceResults>() == null)
+        {
+            gameObject.AddComponent<RaceResults>();
         }
 
         // Menú de pausa (Start / Escape): se crea solo en cada circuito.
@@ -772,14 +786,20 @@ public sealed class RaceHudController : MonoBehaviour
         rowsContainer.offsetMin = new Vector2(8f, 0f);
         rowsContainer.offsetMax = new Vector2(-8f, -66f);
 
-        for (int i = 0; i < tracker.Standings.Count; i++)
+        // Con muchos coches, si no caben entre el título y los tiempos de vuelta, las filas se hacen más bajas.
+        int count = tracker.Standings.Count;
+        float available = standingsPanel.rect.height - 66f - 172f;
+        float rowStep = Mathf.Clamp(available / Mathf.Max(1, count), 22f, 40f);
+        float textScale = rowStep / 40f;
+
+        for (int i = 0; i < count; i++)
         {
             RectTransform rowRect = CreateRect("Fila" + (i + 1), rowsContainer);
             rowRect.anchorMin = new Vector2(0f, 1f);
             rowRect.anchorMax = new Vector2(1f, 1f);
             rowRect.pivot = new Vector2(0.5f, 1f);
-            rowRect.anchoredPosition = new Vector2(0f, -i * 40f);
-            rowRect.sizeDelta = new Vector2(0f, 37f);
+            rowRect.anchoredPosition = new Vector2(0f, -i * rowStep);
+            rowRect.sizeDelta = new Vector2(0f, rowStep - 3f);
 
             StandingsRow row = new StandingsRow { Root = rowRect.gameObject };
             row.Background = rowRect.gameObject.AddComponent<Image>();
@@ -795,10 +815,10 @@ public sealed class RaceHudController : MonoBehaviour
             row.FastestMark.color = FastestLapPopup.FastestLapColor;
             row.FastestMark.raycastTarget = false;
 
-            row.Position = CreateText(CreateCell(rowRect, 12f, 46f), 26f, TextAlignmentOptions.MidlineLeft);
+            row.Position = CreateText(CreateCell(rowRect, 12f, 46f), 26f * Mathf.Max(0.6f, textScale), TextAlignmentOptions.MidlineLeft);
             row.Position.fontStyle = FontStyles.Bold;
-            row.Name = CreateText(CreateCell(rowRect, 50f, 180f), 26f, TextAlignmentOptions.MidlineLeft);
-            row.Gap = CreateText(CreateCell(rowRect, 150f, -8f, true), 22f, TextAlignmentOptions.MidlineRight);
+            row.Name = CreateText(CreateCell(rowRect, 50f, 180f), 26f * Mathf.Max(0.6f, textScale), TextAlignmentOptions.MidlineLeft);
+            row.Gap = CreateText(CreateCell(rowRect, 150f, -8f, true), 22f * Mathf.Max(0.65f, textScale), TextAlignmentOptions.MidlineRight);
             rows.Add(row);
         }
 

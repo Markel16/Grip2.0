@@ -53,6 +53,66 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     [Tooltip("Variación lenta del ritmo durante la carrera (0,02 = ±2 %), como un piloto que no hace dos vueltas iguales.")]
     [SerializeField, Range(0f, 0.1f)] private float paceVariation = 0.02f;
 
+    [System.Serializable]
+    private struct DriverPersonality
+    {
+        [Tooltip("Ganas de adelantar: con más, sale a pasar antes y deja menos distancia al de delante.")]
+        [Range(0f, 1f)] public float aggression;
+        [Tooltip("Cuánto defiende la posición tapando el interior de la curva que viene.")]
+        [Range(0f, 1f)] public float defensiveness;
+        [Tooltip("Regularidad: con menos, más errores, más variación de ritmo y más imprecisión con el volante.")]
+        [Range(0f, 1f)] public float consistency;
+        [Tooltip("-1 = frena pronto y suave; 1 = frena tarde y fuerte.")]
+        [Range(-1f, 1f)] public float brakingStyle;
+    }
+
+    [Header("Personalidad del piloto")]
+    [Tooltip("Si está activo, cada piloto sale con una personalidad al azar (según la dificultad); si no, se usa la de abajo.")]
+    [SerializeField] private bool randomizePersonality = true;
+    [SerializeField] private DriverPersonality personality = new DriverPersonality
+    {
+        aggression = 0.5f, defensiveness = 0.5f, consistency = 0.6f, brakingStyle = 0f,
+    };
+
+    [Header("Realismo: frenada y aprendizaje")]
+    [Tooltip("La IA calcula su propia frenada antes de cada curva (cada piloto frena en un sitio distinto). "
+        + "Si se desactiva usa las velocidades de la trazada tal cual, como antes.")]
+    [SerializeField] private bool useDriverBrakingModel = true;
+    [Tooltip("Cuánto cambia la deceleración de frenada según el estilo del piloto (0,08 = ±8 %).")]
+    [SerializeField, Range(0f, 0.2f)] private float brakingStyleRange = 0.08f;
+    [Tooltip("La IA aprende cada curva durante la carrera: si se abre o derrapa entra más despacio la vuelta siguiente; "
+        + "si la hace limpia, apura un poco más.")]
+    [SerializeField] private bool learnCorners = true;
+    [Tooltip("Metros que se puede abrir hacia el exterior de la curva (respecto a donde quería ir) antes de considerar que se ha pasado.")]
+    [SerializeField, Min(0.3f)] private float learnDeviation = 1.8f;
+    [Tooltip("Cuánto baja la velocidad de una curva cada vez que se pasa (0,03 = 3 %).")]
+    [SerializeField, Range(0f, 0.1f)] private float learnPenalty = 0.03f;
+    [Tooltip("Cuánto sube la velocidad de una curva cada vez que la hace limpia (0,006 = 0,6 %).")]
+    [SerializeField, Range(0f, 0.03f)] private float learnReward = 0.006f;
+    [Tooltip("Lo máximo que puede apurar por encima de la trazada con dificultad 1 (0,04 = 4 %).")]
+    [SerializeField, Range(0f, 0.1f)] private float learnMaxGain = 0.04f;
+    [Tooltip("Ángulo de derrape (grados) a partir del cual cuenta como que se ha pasado en la curva (para aprenderla).")]
+    [SerializeField, Range(5f, 45f)] private float learnSlipAngle = 18f;
+    [Tooltip("Ángulo de derrape (grados) a partir del cual levanta el pie del acelerador.")]
+    [SerializeField, Range(3f, 30f)] private float slipAngleLimit = 12f;
+    [Tooltip("Segundos que tarda en pisar el acelerador a fondo (un piloto lo aprieta poco a poco al salir de la curva).")]
+    [SerializeField, Range(0f, 0.6f)] private float throttleRampSeconds = 0.25f;
+    [Tooltip("Segundos que tarda en pisar el freno a fondo.")]
+    [SerializeField, Range(0f, 0.3f)] private float brakeRampSeconds = 0.08f;
+
+    [Header("Realismo: errores")]
+    [Tooltip("Probabilidad base de cometer un error en cada curva (se pasa de frenada, frena demasiado pronto o duda con el volante). "
+        + "Baja con la dificultad y la regularidad, y sube con un coche pegado detrás.")]
+    [SerializeField, Range(0f, 0.3f)] private float mistakeChancePerCorner = 0.06f;
+
+    [Header("Realismo: defensa")]
+    [Tooltip("Segundos de distancia a partir de los cuales el de detrás se considera una amenaza (con defensa máxima).")]
+    [SerializeField, Range(0.2f, 1.5f)] private float defendTimeGap = 0.8f;
+    [Tooltip("Metros antes de la curva en los que decide si tapa el interior. Solo hace un movimiento: no zigzaguea.")]
+    [SerializeField, Min(10f)] private float defendCornerDistance = 90f;
+    [Tooltip("Lo máximo que se mete hacia el interior para defender (m).")]
+    [SerializeField, Min(0f)] private float defendMaxOffset = 2.2f;
+
     [Header("Traffic")]
     [SerializeField, Min(1f)] private float carDetectionDistance = 18f;
     [SerializeField, Min(0f)] private float overtakeOffset = 2.5f;
@@ -125,6 +185,27 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     private ArcadeCarController overtakeTarget;
     private int overtakeSide;
 
+    // Realismo.
+    private enum MistakeType { None, LateBraking, EarlyBraking, SteeringWobble }
+    private readonly Dictionary<RacingLine, float[]> cornerLearning = new Dictionary<RacingLine, float[]>();
+    private float smoothThrottle;
+    private float smoothBrake;
+    private int nextCornerIndex = -1;
+    private float nextCornerDistance = float.MaxValue;
+    private int trackedCornerIndex = -1;
+    private RacingLine trackedCornerLine;
+    private float cornerMaxDeviation;
+    private bool cornerHadTrouble;
+    private float troubleCooldownUntil;
+    private MistakeType mistake;
+    private int mistakeCornerIndex = -1;
+    private float mistakeUntilTime;
+    private float pressure;
+    private int defendSide;
+    private int defendCornerIndex = -1;
+    private ArcadeCarController defendAgainst;
+    private Rigidbody body;
+
     public int RespawnCount { get; private set; }
     private static bool warnedNoReliableLine;
 
@@ -132,6 +213,8 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
     public string DriverName => !string.IsNullOrWhiteSpace(driverName)
         ? driverName
         : name.StartsWith("Coche") && name.Length > 5 ? name.Substring(5).Trim() : name;
+    // La parrilla (RaceGrid) pone nombre a cada rival.
+    public void SetDriverName(string newName) => driverName = newName;
     public int TargetWaypointIndex => UsesRacingLine ? lineIndex : targetWaypointIndex;
 
     private bool UsesRacingLine => racingLine != null && racingLine.Count >= 3;
@@ -162,6 +245,16 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         steeringNoiseOffset = Random.Range(0f, 100f);
         personalBias = Random.Range(-driverLineBias, driverLineBias);
         paceSeed = Random.Range(0f, 100f);
+        body = carController.GetComponent<Rigidbody>();
+        if (randomizePersonality)
+        {
+            // Los pilotos buenos suelen ser más regulares; el resto de rasgos es de cada uno.
+            personality.aggression = Random.Range(0.15f, 0.95f);
+            personality.defensiveness = Random.Range(0.2f, 1f);
+            personality.consistency = Mathf.Clamp01(Random.Range(0.25f, 0.75f) + effectiveDifficulty * 0.25f);
+            personality.brakingStyle = Random.Range(-1f, 1f);
+        }
+
         targetWaypointIndex = Mathf.Clamp(startingWaypointIndex, 0, Mathf.Max(0, waypoints.Length - 1));
         carController.SetExternalInputMode(true);
     }
@@ -295,6 +388,8 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             carController.SetExternalDriveInput(0f, 0f, 1f, 1f);
             stuckTimer = 0f;
             lastThrottle = 0f;
+            smoothThrottle = 0f;
+            smoothBrake = 0f;
             return;
         }
 
@@ -357,13 +452,20 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         // Al esquivar un coche se aparta más rápido que al volver a su sitio.
         lateralOffset = Mathf.MoveTowards(lateralOffset, desiredOffset, (inTraffic ? 5f : 3f) * Time.fixedDeltaTime);
         UpdateBlocked(trafficSpeedCapKph, currentSpeedKph);
-        GetLineTarget(racingLine, lineIndex, lookAhead, currentSpeedKph, out Vector3 target, out float lineSpeedKph);
+
+        // Ritmo del piloto: su dificultad y una variación lenta (más cuanto menos regular es), como quien no hace dos vueltas iguales.
+        float paceNoise = (Mathf.PerlinNoise(Time.time * 0.05f, paceSeed) * 2f - 1f)
+            * paceVariation * Mathf.Lerp(1.5f, 0.5f, personality.consistency);
+        float paceFactor = Mathf.Lerp(slowestPaceFactor, 1f, effectiveDifficulty) * racingSpeedMultiplier * (1f + paceNoise);
+
+        GetLineTarget(racingLine, lineIndex, lookAhead, currentSpeedKph, paceFactor, true, out Vector3 target, out float lineSpeedKph);
+        UpdateCornerTracking(position, inTraffic);
 
         // Cambio de trazada en curso: se pasa poco a poco de la anterior a la nueva, sin volantazos.
         if (previousLine != null)
         {
             previousLineIndex = previousLine.FindClosestIndex(position, previousLineIndex, 3, 12);
-            GetLineTarget(previousLine, previousLineIndex, lookAhead, currentSpeedKph, out Vector3 previousTarget, out float previousSpeedKph);
+            GetLineTarget(previousLine, previousLineIndex, lookAhead, currentSpeedKph, paceFactor, false, out Vector3 previousTarget, out float previousSpeedKph);
             lineBlend = Mathf.Min(1f, lineBlend + Time.fixedDeltaTime / lineChangeSeconds);
             float blend = Mathf.SmoothStep(0f, 1f, lineBlend);
             target = Vector3.Lerp(previousTarget, target, blend);
@@ -378,9 +480,12 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             ConsiderLineChange(position, inTraffic);
         }
 
-        float paceNoise = (Mathf.PerlinNoise(Time.time * 0.05f, paceSeed) * 2f - 1f) * paceVariation;
-        float paceFactor = Mathf.Lerp(slowestPaceFactor, 1f, effectiveDifficulty) * racingSpeedMultiplier * (1f + paceNoise);
-        float targetSpeedKph = Mathf.Min(lineSpeedKph * paceFactor * ConditionsSpeedFactor(target), trafficSpeedCapKph);
+        float targetSpeedKph = Mathf.Min(lineSpeedKph * ConditionsSpeedFactor(target), trafficSpeedCapKph);
+        if (defendSide != 0)
+        {
+            // Defendiendo por el interior la curva es más cerrada: entra un poco más despacio (se pierde algo de tiempo, como en la realidad).
+            targetSpeedKph *= 0.97f;
+        }
         if (pitTarget != null && approachingPitEntry)
         {
             // Va a boxes: frena con tiempo para llegar a la entrada a la velocidad del pit lane.
@@ -390,21 +495,279 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         ApplyDrive(PurePursuitSteering(target), targetSpeedKph);
     }
 
-    // Punto al que apuntar y velocidad máxima que permite una trazada desde el punto 'index'.
-    private void GetLineTarget(RacingLine line, int index, float lookAhead, float currentSpeedKph, out Vector3 target, out float lineSpeedKph)
+    // Punto al que apuntar y velocidad máxima que permite una trazada desde el punto 'index' (ya con el ritmo del piloto).
+    // 'primary' = la trazada que sigue ahora (no la anterior de un cambio de trazada): solo esa detecta curvas y aprende.
+    private void GetLineTarget(RacingLine line, int index, float lookAhead, float currentSpeedKph, float pace, bool primary,
+        out Vector3 target, out float lineSpeedKph)
     {
         int lookAheadIndex = index + Mathf.RoundToInt(lookAhead / line.PointSpacing);
         float clampedOffset = Mathf.Clamp(lateralOffset, -line.GetLeftRoom(lookAheadIndex), line.GetRightRoom(lookAheadIndex));
         target = line.GetPointAhead(index, lookAhead) + line.GetRight(lookAheadIndex) * clampedOffset;
+        lineSpeedKph = PlanSpeedKph(line, index, currentSpeedKph, pace, primary);
+    }
 
-        // Mira la velocidad del tramo que tendrá delante cuando reaccione, no solo la del punto actual.
-        float reactionDistance = currentSpeedKph / 3.6f * reactionTime;
-        int reactionPoints = Mathf.CeilToInt(reactionDistance / line.PointSpacing) + 1;
-        lineSpeedKph = float.MaxValue;
-        for (int i = 0; i <= reactionPoints; i++)
+    // Planificación de la velocidad, como un piloto: mira las curvas que vienen, la velocidad a la que cree que se pueden pasar
+    // (la del agarre lateral, corregida por lo que ha aprendido de cada curva) y calcula dónde tiene que empezar a frenar con SU
+    // frenada (tarde y fuerte, o pronto y suave). Además localiza la próxima curva, para los errores, la defensa y los adelantamientos.
+    private float PlanSpeedKph(RacingLine line, int index, float currentSpeedKph, float pace, bool primary)
+    {
+        float spacing = line.PointSpacing;
+        float speed = currentSpeedKph / 3.6f;
+        float reactionDistance = speed * reactionTime;
+        float topCornerSpeed = line.GetTopSpeedKph() * 0.9f;
+        float[] learned = primary && learnCorners ? GetLearning(line) : null;
+
+        // Mismo criterio que la trazada: bajar todas las velocidades un X % equivale a frenar con X² menos de deceleración.
+        float decel = line.BrakingDeceleration * pace * pace * (1f + personality.brakingStyle * brakingStyleRange);
+        bool mistakeActive = primary && mistake != MistakeType.None && Time.time < mistakeUntilTime;
+        if (mistakeActive && mistake == MistakeType.LateBraking)
         {
-            lineSpeedKph = Mathf.Min(lineSpeedKph, line.GetSpeedKph(index + i));
+            decel *= 1.3f;
         }
+        else if (mistakeActive && mistake == MistakeType.EarlyBraking)
+        {
+            decel *= 0.8f;
+        }
+
+        float horizon = Mathf.Min(450f, speed * speed / (2f * decel) + reactionDistance + spacing * 3f);
+        float scanDistance = primary ? Mathf.Max(horizon, defendCornerDistance + 30f) : horizon;
+        int pointCount = Mathf.Min(line.Count - 1, Mathf.CeilToInt(scanDistance / spacing) + 1);
+
+        float best = float.MaxValue;
+        float legacyBest = float.MaxValue;
+        int reactionPoints = Mathf.CeilToInt(reactionDistance / spacing) + 1;
+
+        // Próxima curva: el primer mínimo de velocidad de paso por curva por delante (saltando la salida de la curva actual).
+        bool skippingExit = true;
+        bool foundCorner = false;
+        bool cornerClosed = false;
+        float cornerMinimum = float.MaxValue;
+        int cornerOffset = 0;
+
+        for (int i = 0; i <= pointCount; i++)
+        {
+            int pointIndex = index + i;
+            float distance = i * spacing;
+            float rawCornerKph = line.GetCornerSpeedKph(pointIndex);
+
+            if (primary && !cornerClosed)
+            {
+                if (skippingExit)
+                {
+                    skippingExit = rawCornerKph < topCornerSpeed && line.GetCornerSpeedKph(pointIndex + 1) >= rawCornerKph - 0.01f;
+                }
+
+                if (!skippingExit)
+                {
+                    if (rawCornerKph < topCornerSpeed && rawCornerKph < cornerMinimum)
+                    {
+                        cornerMinimum = rawCornerKph;
+                        cornerOffset = i;
+                        foundCorner = true;
+                    }
+                    else if (foundCorner && (rawCornerKph >= topCornerSpeed || rawCornerKph > cornerMinimum * 1.15f))
+                    {
+                        cornerClosed = true;
+                    }
+                }
+            }
+
+            if (!useDriverBrakingModel)
+            {
+                if (i <= reactionPoints)
+                {
+                    legacyBest = Mathf.Min(legacyBest, line.GetSpeedKph(pointIndex) * pace);
+                }
+
+                continue;
+            }
+
+            if (distance > horizon)
+            {
+                continue;
+            }
+
+            float corner = rawCornerKph / 3.6f * pace;
+            if (learned != null)
+            {
+                corner *= learned[line.Wrap(pointIndex)];
+            }
+
+            if (mistakeActive && Mathf.Abs(SignedDelta(line, pointIndex, mistakeCornerIndex)) <= 4)
+            {
+                // Se pasa de frenada y entra pasado, o se queda corto y la hace lenta.
+                corner *= mistake == MistakeType.LateBraking ? 1.05f : mistake == MistakeType.EarlyBraking ? 0.93f : 1f;
+            }
+
+            // Hasta que reacciona no frena: la frenada empieza 'reactionPoints' puntos antes (igual que la trazada original).
+            float allowed = Mathf.Sqrt(corner * corner + 2f * decel * Mathf.Max(0f, distance - reactionPoints * spacing));
+            best = Mathf.Min(best, allowed);
+        }
+
+        if (primary)
+        {
+            nextCornerIndex = foundCorner ? line.Wrap(index + cornerOffset) : -1;
+            nextCornerDistance = foundCorner ? cornerOffset * spacing : float.MaxValue;
+        }
+
+        if (!useDriverBrakingModel)
+        {
+            return legacyBest;
+        }
+
+        return best * 3.6f;
+    }
+
+    private float[] GetLearning(RacingLine line)
+    {
+        if (!cornerLearning.TryGetValue(line, out float[] values) || values.Length != line.Count)
+        {
+            values = new float[line.Count];
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] = 1f;
+            }
+
+            cornerLearning[line] = values;
+        }
+
+        return values;
+    }
+
+    private void AdjustLearning(RacingLine line, int center, int before, int after, float amount)
+    {
+        float[] values = GetLearning(line);
+        float maximum = 1f + learnMaxGain * effectiveDifficulty;
+        for (int i = -before; i <= after; i++)
+        {
+            int k = line.Wrap(center + i);
+            values[k] = Mathf.Clamp(values[k] + amount, 0.9f, maximum);
+        }
+    }
+
+    // Distancia en puntos de 'from' a 'to' a lo largo de la vuelta: positiva si 'to' está por delante.
+    private static int SignedDelta(RacingLine line, int from, int to)
+    {
+        int count = line.Count;
+        int delta = ((to - from) % count + count) % count;
+        return delta > count / 2 ? delta - count : delta;
+    }
+
+    // Sigue la curva que viene: al empezar decide si va a cometer un error; mientras la hace mide si se abre o derrapa
+    // (y entonces la "aprende" más lenta); al acabarla limpia, la apura un poco más la vuelta siguiente.
+    private void UpdateCornerTracking(Vector3 position, bool inTraffic)
+    {
+        if (trackedCornerLine != racingLine)
+        {
+            trackedCornerLine = racingLine;
+            trackedCornerIndex = -1;
+        }
+
+        if (trackedCornerIndex >= 0)
+        {
+            int toCorner = SignedDelta(racingLine, lineIndex, trackedCornerIndex);
+            bool passed = toCorner < -1;
+            bool moved = nextCornerIndex >= 0 && Mathf.Abs(SignedDelta(racingLine, trackedCornerIndex, nextCornerIndex)) > 8;
+            if (passed || moved)
+            {
+                FinishCorner();
+            }
+            else if (nextCornerIndex >= 0)
+            {
+                trackedCornerIndex = nextCornerIndex;
+            }
+        }
+
+        if (trackedCornerIndex < 0 && nextCornerIndex >= 0 && SignedDelta(racingLine, lineIndex, nextCornerIndex) >= 2)
+        {
+            trackedCornerIndex = nextCornerIndex;
+            cornerMaxDeviation = 0f;
+            cornerHadTrouble = false;
+            RollMistake();
+        }
+
+        if (trackedCornerIndex < 0)
+        {
+            return;
+        }
+
+        // ¿Se abre hacia el exterior de la curva respecto a donde quería ir? (cortar un poco por dentro es normal y no cuenta).
+        float myLateral = Vector3.Dot(position - racingLine.GetPoint(lineIndex), racingLine.GetRight(lineIndex));
+        float inside = racingLine.GetInsideSign(trackedCornerIndex);
+        float deviation = inside != 0f ? -(myLateral - lateralOffset) * inside : Mathf.Abs(myLateral - lateralOffset);
+        cornerMaxDeviation = Mathf.Max(cornerMaxDeviation, deviation);
+        bool sliding = SlipAngleDegrees() > learnSlipAngle;
+        bool nearCorner = Mathf.Abs(SignedDelta(racingLine, lineIndex, trackedCornerIndex)) < 25;
+        if (learnCorners && !inTraffic && nearCorner && (deviation > learnDeviation || sliding)
+            && Time.time > troubleCooldownUntil && !IsMistakeActive())
+        {
+            // Se ha pasado: la próxima vez frena antes y entra más despacio en esta curva.
+            AdjustLearning(racingLine, trackedCornerIndex, 18, 4, -learnPenalty);
+            cornerHadTrouble = true;
+            troubleCooldownUntil = Time.time + 2f;
+        }
+
+        if (inTraffic)
+        {
+            // Con coches alrededor no se sabe si se ha separado de la trazada por la curva o por esquivar: no cuenta como limpia.
+            cornerHadTrouble = true;
+        }
+    }
+
+    private void FinishCorner()
+    {
+        if (learnCorners && !cornerHadTrouble && !IsMistakeActive() && cornerMaxDeviation < learnDeviation * 0.5f)
+        {
+            AdjustLearning(racingLine, trackedCornerIndex, 15, 5, learnReward);
+        }
+
+        if (mistake != MistakeType.None && mistakeCornerIndex == trackedCornerIndex)
+        {
+            mistake = MistakeType.None;
+        }
+
+        trackedCornerIndex = -1;
+    }
+
+    // Errores humanos: más con poca dificultad o poca regularidad, y más con un coche pegado detrás (presión).
+    private void RollMistake()
+    {
+        mistake = MistakeType.None;
+        float chance = mistakeChancePerCorner
+            * (1f - 0.8f * effectiveDifficulty)
+            * Mathf.Lerp(1.6f, 0.4f, personality.consistency)
+            * (1f + pressure);
+        if (Random.value >= chance)
+        {
+            return;
+        }
+
+        float pick = Random.value;
+        // Los que frenan tarde se pasan de frenada más a menudo; los que frenan pronto se quedan cortos.
+        float lateShare = Mathf.Lerp(0.25f, 0.65f, (personality.brakingStyle + 1f) * 0.5f);
+        mistake = pick < lateShare ? MistakeType.LateBraking : pick < 0.85f ? MistakeType.EarlyBraking : MistakeType.SteeringWobble;
+        mistakeCornerIndex = trackedCornerIndex;
+        mistakeUntilTime = Time.time + 8f;
+    }
+
+    private bool IsMistakeActive() => mistake != MistakeType.None && Time.time < mistakeUntilTime;
+
+    // Ángulo entre hacia dónde mira el coche y hacia dónde va de verdad (derrape).
+    private float SlipAngleDegrees()
+    {
+        if (body == null)
+        {
+            return 0f;
+        }
+
+        Vector3 velocity = body.linearVelocity;
+        velocity.y = 0f;
+        if (velocity.sqrMagnitude < 25f)
+        {
+            return 0f;
+        }
+
+        return Vector3.Angle(Flatten(carController.WorldForward), velocity);
     }
 
     // De vez en cuando el piloto elige otra trazada, pero solo en un tramo rápido (nunca a mitad de curva) y sin tráfico.
@@ -461,7 +824,10 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         float myLateral = Vector3.Dot(position - racingLine.GetPoint(lineIndex), racingLine.GetRight(lineIndex));
         float lateralClear = carWidth + sideMargin;
         float lengthClear = carLength + 0.5f;
-        float safeGap = Mathf.Max(followGap, carLength + mySpeed * followTimeGap);
+        // Los agresivos se pegan más al de delante; los prudentes dejan más hueco.
+        float safeGap = Mathf.Max(followGap, carLength + mySpeed * followTimeGap * Mathf.Lerp(1.3f, 0.75f, personality.aggression));
+        // Hasta dónde mira por detrás (para notar la presión y defenderse).
+        float behindDistance = Mathf.Min(60f, mySpeed * defendTimeGap * 1.5f + carLength + 5f);
         // Lo bastante lejos para poder parar detrás de un coche parado.
         float detectionDistance = Mathf.Max(carDetectionDistance, mySpeed * 2.5f, mySpeed * mySpeed / (2f * trafficBrakingDecel) + safeGap);
 
@@ -472,6 +838,9 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         float nearestAhead = float.MaxValue;
         ArcadeCarController nearestCar = null;
         float squeezedCapKph = float.MaxValue;
+        ArcadeCarController attacker = null;
+        float attackerGap = float.MaxValue;
+        pressure = 0f;
 
         foreach (ArcadeCarController other in otherCars)
         {
@@ -488,11 +857,32 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             }
 
             int otherIndex = racingLine.FindClosestIndex(otherPosition, lineIndex,
-                Mathf.CeilToInt((carLength + 4f) / spacing), Mathf.CeilToInt(detectionDistance / spacing) + 4);
+                Mathf.CeilToInt(Mathf.Max(carLength + 4f, behindDistance) / spacing), Mathf.CeilToInt(detectionDistance / spacing) + 4);
             int indexDelta = otherIndex - lineIndex;
             float along = Mathf.Repeat(indexDelta * spacing + trackLength * 0.5f, trackLength) - trackLength * 0.5f;
-            if (along < -lengthClear || along > detectionDistance)
+            if (along > detectionDistance || along < -behindDistance - carLength)
             {
+                continue;
+            }
+
+            // Detrás: presión (más errores) y posible defensa de la posición.
+            if (along < -lengthClear)
+            {
+                float otherSpeed = Mathf.Max(other.CurrentSpeedKph / 3.6f, 5f);
+                float gapSeconds = Mathf.Max(0f, -along - carLength) / otherSpeed;
+                if (gapSeconds < 1f)
+                {
+                    pressure = Mathf.Max(pressure, 1f - gapSeconds);
+                }
+
+                float threatGap = defendTimeGap * Mathf.Lerp(0.5f, 1f, personality.defensiveness);
+                bool closingIn = otherSpeed - mySpeed > -0.5f;
+                if (gapSeconds < threatGap && closingIn && gapSeconds < attackerGap)
+                {
+                    attackerGap = gapSeconds;
+                    attacker = other;
+                }
+
                 continue;
             }
 
@@ -555,7 +945,10 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
 
             // Solo se sale a adelantar si es más rápido y ya está cerca (no hace eses detrás de alguien que va igual).
             float timeToReach = closing > 0.1f ? (along - lengthClear) / closing : float.MaxValue;
-            bool wantsToPass = closing > 1f && timeToReach < 3f;
+            bool wantsToPass = closing > Mathf.Lerp(1.8f, 0.6f, personality.aggression)
+                && timeToReach < Mathf.Lerp(2f, 4f, personality.aggression);
+            // Con una curva cerca se ataca por el interior, que es por donde se adelanta de verdad (frenando más tarde dentro).
+            float attackInside = nextCornerIndex >= 0 && nextCornerDistance < 70f ? racingLine.GetInsideSign(nextCornerIndex) : 0f;
             int side = 0;
             if (wantsToPass && (rightFits || leftFits))
             {
@@ -567,6 +960,10 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
                 else if (other == overtakeTarget && overtakeSide < 0 && leftFits)
                 {
                     side = -1;
+                }
+                else if (rightFits && leftFits && attackInside != 0f)
+                {
+                    side = attackInside > 0f ? 1 : -1;
                 }
                 else if (rightFits && (!leftFits || Mathf.Abs(passRight - lateralOffset) <= Mathf.Abs(passLeft - lateralOffset)))
                 {
@@ -602,7 +999,8 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
 
         speedCapKph = Mathf.Min(speedCapKph, Mathf.Max(0f, squeezedCapKph));
 
-        float desired = passing ? passOffset : personalBias;
+        float defendOffset = UpdateDefence(attacker, passing, ref inTraffic);
+        float desired = passing ? passOffset : defendSide != 0 ? defendOffset : personalBias;
         if (minOffset > maxOffset)
         {
             // Encajonado entre dos coches: se queda donde está.
@@ -616,15 +1014,63 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         return desired;
     }
 
+    // Defensa de la posición, con las normas de deportividad de las carreras reales (y de GT Sophy):
+    //  - Solo si el de detrás está cerca y llega una curva: se mete hacia el interior antes de la frenada para tapar el hueco.
+    //  - Un único movimiento: elegido el lado, no se cambia hasta pasar la curva (nada de zigzag para bloquear).
+    //  - Si el otro ya está a su lado, no se defiende: manda la regla de no cerrarle la puerta (está en ComputeTrafficOffset).
+    private float UpdateDefence(ArcadeCarController attacker, bool passing, ref bool inTraffic)
+    {
+        if (defendSide != 0)
+        {
+            bool cornerPassed = defendCornerIndex < 0 || SignedDelta(racingLine, lineIndex, defendCornerIndex) < -2;
+            if (attacker == null || passing || cornerPassed)
+            {
+                defendSide = 0;
+                defendCornerIndex = -1;
+                defendAgainst = null;
+            }
+        }
+
+        if (defendSide == 0 && attacker != null && !passing && personality.defensiveness > 0.15f
+            && nextCornerIndex >= 0 && nextCornerDistance < defendCornerDistance && nextCornerDistance > 8f)
+        {
+            float inside = racingLine.GetInsideSign(nextCornerIndex);
+            if (inside != 0f)
+            {
+                defendSide = inside > 0f ? 1 : -1;
+                defendCornerIndex = nextCornerIndex;
+                defendAgainst = attacker;
+            }
+        }
+
+        if (defendSide == 0)
+        {
+            return 0f;
+        }
+
+        inTraffic = true;
+        float amount = defendMaxOffset * Mathf.Lerp(0.5f, 1f, personality.defensiveness);
+        return defendSide > 0
+            ? Mathf.Min(amount, racingLine.GetRightRoom(lineIndex) * 0.9f)
+            : -Mathf.Min(amount, racingLine.GetLeftRoom(lineIndex) * 0.9f);
+    }
+
     private float PurePursuitSteering(Vector3 target)
     {
         Vector3 forward = Flatten(carController.WorldForward);
         Vector3 toTarget = target - transform.position;
         toTarget.y = 0f;
         float alpha = Vector3.SignedAngle(forward, toTarget, Vector3.up);
-        float noise = Mathf.Sin(Time.time * steeringNoiseFrequency + steeringNoiseOffset)
+        // Imprecisión del volante: ruido suave (no un seno perfecto), mayor con poca dificultad o poca regularidad.
+        float noise = (Mathf.PerlinNoise(Time.time * steeringNoiseFrequency, steeringNoiseOffset) * 2f - 1f)
             * steeringErrorAtLowDifficulty * 0.3f
-            * (1f - effectiveDifficulty);
+            * (1f - effectiveDifficulty)
+            * Mathf.Lerp(1.4f, 0.6f, personality.consistency);
+        if (IsMistakeActive() && mistake == MistakeType.SteeringWobble && nextCornerDistance < 40f)
+        {
+            // Error: duda a la entrada de la curva, corrige de más y pierde la trazada un momento.
+            noise += (Mathf.PerlinNoise(Time.time * 4f, steeringNoiseOffset + 50f) * 2f - 1f) * 7f;
+        }
 
         if (Mathf.Abs(alpha) > 90f)
         {
@@ -879,9 +1325,27 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
             ? Mathf.Clamp01((currentSpeedKph - targetSpeedKph) / 16f)
             : 0f;
 
+        // Si el coche derrapa (se le va la trasera), levanta el pie como haría un piloto en vez de seguir a fondo.
+        float slip = SlipAngleDegrees();
+        if (slip > slipAngleLimit)
+        {
+            throttle *= Mathf.Clamp01(1f - (slip - slipAngleLimit) / 15f);
+        }
+
+        // Pedales progresivos: el acelerador se aprieta poco a poco (más rápido los agresivos) y se suelta de golpe;
+        // el freno entra muy rápido pero no instantáneo.
+        float dt = Time.fixedDeltaTime;
+        float throttleRamp = throttleRampSeconds * Mathf.Lerp(1.3f, 0.7f, personality.aggression);
+        smoothThrottle = throttle > smoothThrottle && throttleRamp > 0.001f
+            ? Mathf.MoveTowards(smoothThrottle, throttle, dt / throttleRamp)
+            : throttle;
+        smoothBrake = brake > smoothBrake && brakeRampSeconds > 0.001f
+            ? Mathf.MoveTowards(smoothBrake, brake, dt / brakeRampSeconds)
+            : Mathf.MoveTowards(smoothBrake, brake, dt / 0.06f);
+
         lastSteering = steering;
-        lastThrottle = throttle;
-        carController.SetExternalDriveInput(steering, throttle, brake, 0f);
+        lastThrottle = smoothThrottle;
+        carController.SetExternalDriveInput(steering, smoothThrottle, smoothBrake, 0f);
     }
 
     // Si acelera pero no avanza (contra una valla, por ejemplo), da marcha atrás con el volante al revés.
@@ -983,6 +1447,11 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         }
 
         // Unos segundos de fantasma, para que nadie choque con él mientras arranca desde parado.
+        mistake = MistakeType.None;
+        trackedCornerIndex = -1;
+        defendSide = 0;
+        smoothThrottle = 0f;
+        smoothBrake = 0f;
         CarGhost.Begin(carController, 3f);
         RespawnCount++;
         Debug.Log($"'{name}' {reason}: reaparece en la trazada ({spawn}).", this);
@@ -1078,6 +1547,26 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         if (carController != null)
         {
             carController.SetExternalDriveInput(0f, 0f, 0f, 0f);
+        }
+    }
+
+    // Con el coche seleccionado: la próxima curva que tiene en cuenta (amarillo; rojo si va a cometer un error en ella)
+    // y hacia qué lado se está defendiendo (azul).
+    private void OnDrawGizmosSelected()
+    {
+        if (!Application.isPlaying || racingLine == null || racingLine.Count < 3 || nextCornerIndex < 0)
+        {
+            return;
+        }
+
+        Vector3 corner = racingLine.GetPoint(nextCornerIndex) + Vector3.up * 0.5f;
+        Gizmos.color = IsMistakeActive() && mistakeCornerIndex == trackedCornerIndex ? Color.red : Color.yellow;
+        Gizmos.DrawWireSphere(corner, 1.5f);
+        Gizmos.DrawLine(transform.position + Vector3.up * 0.5f, corner);
+        if (defendSide != 0 && defendAgainst != null)
+        {
+            Gizmos.color = Color.cyan;
+            Gizmos.DrawLine(transform.position + Vector3.up, defendAgainst.transform.position + Vector3.up);
         }
     }
 

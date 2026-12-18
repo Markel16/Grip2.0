@@ -20,6 +20,8 @@ public sealed class RaceTracker : MonoBehaviour
         public float BestLapTime = -1f;
         public bool Finished;
         public int FinishOrder;
+        // Tiempo total de carrera al cruzar la meta (segundos desde la salida). -1 = no ha terminado.
+        public float FinishTime = -1f;
         public int Position;
 
         internal int lineIndex;
@@ -63,6 +65,8 @@ public sealed class RaceTracker : MonoBehaviour
     public Entry FastestLapEntry { get; private set; }
     public float FastestLapTime { get; private set; } = -1f;
     public float TrackLength => trackLength;
+    public float RaceStartTime { get; private set; }
+    public int TotalLaps => totalLaps;
 
     public void Configure(int laps, ArcadeCarController player, string playerName)
     {
@@ -114,6 +118,7 @@ public sealed class RaceTracker : MonoBehaviour
 
         raceStarted = true;
         float now = Time.time;
+        RaceStartTime = now;
         foreach (Entry entry in entries)
         {
             entry.LapStartTime = now;
@@ -333,6 +338,7 @@ public sealed class RaceTracker : MonoBehaviour
         {
             entry.Finished = true;
             entry.FinishOrder = ++finishedCount;
+            entry.FinishTime = now - RaceStartTime;
         }
 
         LapCompleted?.Invoke(entry, lapTime, personalBest, fastest);

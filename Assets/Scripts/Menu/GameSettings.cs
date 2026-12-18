@@ -48,6 +48,11 @@ public static class GameSettings
     public static int RaceWeatherChoice { get => Get("race.weather", 2); set => Set("race.weather", value); }
     // 0 = fácil, 1 = normal (lo del Inspector), 2 = difícil, 3 = experto
     public static int RaceDifficulty { get => Get("race.difficulty", 1); set => Set("race.difficulty", value); }
+    // Rivales de la IA en la parrilla (1-9: hasta 10 coches con el jugador).
+    public static int RaceOpponents { get => Mathf.Clamp(Get("race.opponents", 7), 1, MaxOpponents); set => Set("race.opponents", Mathf.Clamp(value, 1, MaxOpponents)); }
+    public const int MaxOpponents = 9;
+    // Puesto de salida del jugador: 0 = pole, 1 = mitad de la parrilla, 2 = último, 3 = al azar
+    public static int RaceGridStart { get => Get("race.gridStart", 1); set => Set("race.gridStart", value); }
     public static int LastTrack { get => Get("race.track", 0); set => Set("race.track", value); }
 
     // Solo se aplican vueltas / clima / dificultad si la carrera se ha lanzado desde el menú

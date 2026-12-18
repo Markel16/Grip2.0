@@ -41,8 +41,70 @@ public sealed class RacingLine : MonoBehaviour
     // Para depurar el recorrido de la pista (bifurcaciones y vueltas atrás). Normalmente vacío.
     public static System.Action<string> TraceDebug;
 
+    [System.NonSerialized] private float[] cornerSpeedCacheKph;
+    [System.NonSerialized] private float[] insideSignCache;
+
     public int Count => points.Length;
     public float PointSpacing => pointSpacing;
+    public float BrakingDeceleration => brakingDeceleration;
+
+    // Velocidad máxima de paso por curva en cada punto, SIN la fase de frenada (solo agarre lateral y radio).
+    // La IA calcula su propia frenada con ella, para que cada piloto pueda frenar más tarde o más pronto.
+    public float GetCornerSpeedKph(int index)
+    {
+        if (cornerSpeedCacheKph == null || cornerSpeedCacheKph.Length != points.Length)
+        {
+            BuildCornerCaches();
+        }
+
+        return cornerSpeedCacheKph[Wrap(index)];
+    }
+
+    // Lado de dentro de la curva en ese punto: +1 = derecha (GetRight), -1 = izquierda, 0 = recta.
+    public float GetInsideSign(int index)
+    {
+        if (insideSignCache == null || insideSignCache.Length != points.Length)
+        {
+            BuildCornerCaches();
+        }
+
+        return insideSignCache[Wrap(index)];
+    }
+
+    private void BuildCornerCaches()
+    {
+        int count = points.Length;
+        cornerSpeedCacheKph = new float[count];
+        insideSignCache = new float[count];
+        if (count < 3)
+        {
+            return;
+        }
+
+        float maximumSpeed = maximumSpeedKph / 3.6f;
+        float minimumSpeed = Mathf.Min(minimumSpeedKph, maximumSpeedKph) / 3.6f;
+        int reach = Mathf.Clamp(Mathf.RoundToInt(9f / pointSpacing), 1, Mathf.Max(1, count / 4));
+        for (int i = 0; i < count; i++)
+        {
+            Vector3 previous = points[(i - reach + count) % count];
+            Vector3 next = points[(i + reach) % count];
+            float radius = CircumRadius(previous, points[i], next);
+            cornerSpeedCacheKph[i] = Mathf.Clamp(Mathf.Sqrt(maximumLateralAcceleration * radius), minimumSpeed, maximumSpeed) * 3.6f;
+
+            // La "segunda derivada" de la trazada apunta hacia el interior de la curva.
+            Vector3 bend = previous + next - points[i] * 2f;
+            bend.y = 0f;
+            float side = rights.Length == count ? Vector3.Dot(bend, rights[i]) : 0f;
+            insideSignCache[i] = Mathf.Abs(side) < 0.02f ? 0f : Mathf.Sign(side);
+        }
+    }
+
+    private void InvalidateCaches()
+    {
+        topSpeedCacheKph = -1f;
+        cornerSpeedCacheKph = null;
+        insideSignCache = null;
+    }
 
     // Velocidad más alta de toda la trazada (la de la recta más rápida).
     public float GetTopSpeedKph()
@@ -189,7 +251,7 @@ public sealed class RacingLine : MonoBehaviour
 
         rights = ComputeRights(points);
         speedsKph = ComputeSpeeds(points);
-        topSpeedCacheKph = -1f;
+        InvalidateCaches();
         error = null;
         return true;
     }
@@ -216,7 +278,7 @@ public sealed class RacingLine : MonoBehaviour
         points = resampled;
         rights = ComputeRights(points);
         speedsKph = ComputeSpeeds(points);
-        topSpeedCacheKph = -1f;
+        InvalidateCaches();
         ComputeRoomFromTrack();
         return true;
     }
@@ -257,7 +319,7 @@ public sealed class RacingLine : MonoBehaviour
         (leftRoom, rightRoom) = (rightRoom, leftRoom);
         rights = ComputeRights(points);
         speedsKph = ComputeSpeeds(points);
-        topSpeedCacheKph = -1f;
+        InvalidateCaches();
     }
 
     // La pista va en la dirección en la que el asfalto es más estrecho de lado a lado.

@@ -26,7 +26,7 @@ public sealed class GripMainMenu : MonoBehaviour
         public bool Primary;
     }
 
-    private static readonly string[] WeatherNames = { "Seco", "Lluvia", "Cambiante", "Al azar" };
+    internal static readonly string[] WeatherNames = { "Seco", "Lluvia", "Cambiante", "Al azar" };
     private static readonly string[] WeatherDescriptions =
     {
         "Pista seca toda la carrera. Neumáticos de seco.",
@@ -34,7 +34,11 @@ public sealed class GripMainMenu : MonoBehaviour
         "Empieza seco y llueve durante la carrera. ¿Cuándo entras a boxes?",
         "Puede pasar cualquier cosa."
     };
-    private static readonly string[] DifficultyNames = { "Fácil", "Normal", "Difícil", "Experto" };
+    internal static readonly string[] DifficultyNames = { "Fácil", "Normal", "Difícil", "Experto" };
+    internal static readonly string[] GridStartNames = { "Pole", "Mitad", "Último", "Al azar" };
+
+    // Lo activa la pantalla de resultados ("Otro circuito"): el menú se abre directamente en la selección de circuito.
+    public static bool OpenTrackSelectOnStart;
 
     private GameObject root;
     private RectTransform background;
@@ -79,7 +83,8 @@ public sealed class GripMainMenu : MonoBehaviour
         BuildTrackSelect();
         BuildLoading();
         options = OptionsPanel.Create(root.transform);
-        ShowScreen(MenuScreen.Home);
+        ShowScreen(OpenTrackSelectOnStart ? MenuScreen.TrackSelect : MenuScreen.Home);
+        OpenTrackSelectOnStart = false;
     }
 
     private void OnDestroy()
@@ -166,7 +171,7 @@ public sealed class GripMainMenu : MonoBehaviour
         else if (next == MenuScreen.TrackSelect)
         {
             RefreshTrackPage();
-            SetIndex(4);
+            SetIndex(6);
         }
     }
 
@@ -536,40 +541,42 @@ public sealed class GripMainMenu : MonoBehaviour
 
         // Ajustes de la carrera
         TMP_Text settingsTitle = MenuUi.CreateText("Ajustes", trackPage, "<i>AJUSTES DE CARRERA</i>", 34f, TextAlignmentOptions.Left);
-        MenuUi.Place(settingsTitle.rectTransform, new Vector2(1f, 0.5f), new Vector2(-760f, 300f), new Vector2(640f, 50f), new Vector2(0f, 0.5f));
+        MenuUi.Place(settingsTitle.rectTransform, new Vector2(1f, 0.5f), new Vector2(-760f, 312f), new Vector2(640f, 50f), new Vector2(0f, 0.5f));
         settingsTitle.color = MenuUi.Yellow;
 
-        string[] labels = { "CIRCUITO", "VUELTAS", "CLIMA", "RIVALES" };
+        string[] labels = { "CIRCUITO", "VUELTAS", "CLIMA", "DIFICULTAD", "RIVALES", "SALIDA" };
         System.Action<int>[] changes =
         {
             ChangeTrack,
             d => GameSettings.RaceLaps = Mathf.Clamp(GameSettings.RaceLaps + d, 1, 20),
             d => GameSettings.RaceWeatherChoice = (GameSettings.RaceWeatherChoice + d + WeatherNames.Length) % WeatherNames.Length,
-            d => GameSettings.RaceDifficulty = (GameSettings.RaceDifficulty + d + DifficultyNames.Length) % DifficultyNames.Length
+            d => GameSettings.RaceDifficulty = (GameSettings.RaceDifficulty + d + DifficultyNames.Length) % DifficultyNames.Length,
+            d => GameSettings.RaceOpponents = Mathf.Clamp(GameSettings.RaceOpponents + d, 1, GameSettings.MaxOpponents),
+            d => GameSettings.RaceGridStart = (GameSettings.RaceGridStart + d + GridStartNames.Length) % GridStartNames.Length
         };
         for (int i = 0; i < labels.Length; i++)
         {
-            Item item = CreateMenuButton(trackPage, labels[i], null, new Vector2(-780f, 250f - i * 92f), new Vector2(660f, 76f),
+            Item item = CreateMenuButton(trackPage, labels[i], null, new Vector2(-780f, 262f - i * 66f), new Vector2(660f, 58f),
                 new Vector2(1f, 0.5f), trackItems, false);
-            item.Label.fontSize = 30f;
+            item.Label.fontSize = 26f;
             item.Change = changes[i];
             item.Activate = () => item.Change(1);
-            item.Value = MenuUi.CreateText("Valor", item.Rect, "", 32f, TextAlignmentOptions.Center);
-            MenuUi.Place(item.Value.rectTransform, new Vector2(0f, 0.5f), new Vector2(450f, 0f), new Vector2(330f, 70f));
+            item.Value = MenuUi.CreateText("Valor", item.Rect, "", 28f, TextAlignmentOptions.Center);
+            MenuUi.Place(item.Value.rectTransform, new Vector2(0f, 0.5f), new Vector2(450f, 0f), new Vector2(330f, 56f));
         }
 
-        selectDescription = MenuUi.CreateText("Descripcion", trackPage, "", 26f, TextAlignmentOptions.TopLeft, FontStyles.Normal);
-        MenuUi.Place(selectDescription.rectTransform, new Vector2(1f, 0.5f), new Vector2(-760f, -150f), new Vector2(640f, 90f), new Vector2(0f, 1f));
+        selectDescription = MenuUi.CreateText("Descripcion", trackPage, "", 22f, TextAlignmentOptions.TopLeft, FontStyles.Normal);
+        MenuUi.Place(selectDescription.rectTransform, new Vector2(1f, 0.5f), new Vector2(-760f, -140f), new Vector2(640f, 70f), new Vector2(0f, 1f));
         selectDescription.textWrappingMode = TextWrappingModes.Normal;
         selectDescription.color = new Color(1f, 1f, 1f, 0.7f);
 
-        Item start = CreateMenuButton(trackPage, "EMPEZAR CARRERA", null, new Vector2(-780f, -270f), new Vector2(660f, 104f),
+        Item start = CreateMenuButton(trackPage, "EMPEZAR CARRERA", null, new Vector2(-780f, -244f), new Vector2(660f, 96f),
             new Vector2(1f, 0.5f), trackItems, true);
         start.Primary = true;
         start.Label.fontSize = 46f;
         start.Activate = StartRace;
 
-        Item back = CreateMenuButton(trackPage, "VOLVER", null, new Vector2(-780f, -392f), new Vector2(300f, 60f),
+        Item back = CreateMenuButton(trackPage, "VOLVER", null, new Vector2(-780f, -354f), new Vector2(300f, 56f),
             new Vector2(1f, 0.5f), trackItems, false);
         back.Label.fontSize = 28f;
         back.Activate = () => ShowScreen(MenuScreen.Home);
@@ -586,7 +593,7 @@ public sealed class GripMainMenu : MonoBehaviour
 
     private void RefreshTrackPage()
     {
-        if (trackItems.Count < 4)
+        if (trackItems.Count < 6)
         {
             return;
         }
@@ -604,10 +611,12 @@ public sealed class GripMainMenu : MonoBehaviour
         trackItems[1].Value.text = $"◄  {GameSettings.RaceLaps}  ►";
         trackItems[2].Value.text = $"◄  {WeatherNames[Mathf.Clamp(GameSettings.RaceWeatherChoice, 0, 3)]}  ►";
         trackItems[3].Value.text = $"◄  {DifficultyNames[Mathf.Clamp(GameSettings.RaceDifficulty, 0, 3)]}  ►";
+        trackItems[4].Value.text = $"◄  {GameSettings.RaceOpponents}  ►";
+        trackItems[5].Value.text = $"◄  {GridStartNames[Mathf.Clamp(GameSettings.RaceGridStart, 0, GridStartNames.Length - 1)]}  ►";
 
         float raceKm = track.LengthMeters * GameSettings.RaceLaps / 1000f;
         string weather = WeatherDescriptions[Mathf.Clamp(GameSettings.RaceWeatherChoice, 0, 3)];
-        selectDescription.text = $"{weather}\nCarrera de {raceKm:0.0} km.";
+        selectDescription.text = $"{weather}\nCarrera de {raceKm:0.0} km con {GameSettings.RaceOpponents + 1} coches.";
     }
 
     // ---------- Cargando ----------
