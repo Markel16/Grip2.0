@@ -148,7 +148,7 @@ public static class GripGroundHeightFix
         }
     }
 
-    private static string Fix(Scene scene, bool undoable)
+    internal static string Fix(Scene scene, bool undoable)
     {
         List<MeshFilter> roads = new List<MeshFilter>();
         List<MeshFilter> gravels = new List<MeshFilter>();

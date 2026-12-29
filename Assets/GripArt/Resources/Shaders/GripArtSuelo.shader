@@ -111,6 +111,11 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
             return -c + berm * 0.65;
         }
 
+        // Detalle del asfalto (GripAsphaltDetail): R goma de la trazada, G frenadas, B parches nuevos, A lejos de la trazada.
+        TEXTURE2D(_GripAsphaltMask); SAMPLER(sampler_GripAsphaltMask);
+        float4 _GripAsphaltRect;
+        float _GripAsphaltOn;
+
         // Máscara de grava (GripInfiniteGrass): el césped que queda del todo debajo de la grava no se dibuja (en ninguna
         // pasada), así no asoma en verde por el fondo de los surcos profundos. Bajo puentes no hay grava: no afecta.
         TEXTURE2D(_GripGravelMask); SAMPLER(sampler_GripGravelMask);
@@ -314,6 +319,37 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
                 #elif defined(_SURFACE_ASPHALT)
                     // Leve brillo en ángulo rasante, como el asfalto pulido.
                     smoothness += (1.0h - saturate(viewDirWS.y)) * 0.12h;
+                    if (_GripAsphaltOn > 0.5)
+                    {
+                        float2 auv = (positionWS.xz - _GripAsphaltRect.xy) * _GripAsphaltRect.zw;
+                        half4 m = (all(auv > 0.0) && all(auv < 1.0)) ? SAMPLE_TEXTURE2D(_GripAsphaltMask, sampler_GripAsphaltMask, auv) : half4(0, 0, 0, 1);
+                        half rubber = m.r, skid = m.g, patch = m.b;
+                        half dust = smoothstep(0.3h, 0.85h, m.a);
+
+                        // Tono a gran escala: zonas algo más cálidas y otras más frías.
+                        half tone = SAMPLE_TEXTURE2D(_NoiseTex, sampler_NoiseTex, positionWS.xz / 140.0).r;
+                        albedo *= lerp(half3(1.04h, 1.01h, 0.95h), half3(0.95h, 0.98h, 1.04h), tone);
+
+                        // Parches de asfalto nuevo: más oscuros, fríos y lisos.
+                        albedo = lerp(albedo, albedo * half3(0.58h, 0.6h, 0.66h), patch * 0.95h);
+                        smoothness = lerp(smoothness, smoothness + 0.08h, patch);
+
+                        // Bordes: polvo claro y gravilla suelta (puntitos oscuros), donde no pasan los coches.
+                        half fine = SAMPLE_TEXTURE2D(_NoiseTex, sampler_NoiseTex, positionWS.xz * 0.9).r;
+                        albedo = lerp(albedo, albedo * 1.45h + 0.06h, dust * 0.8h * (1.0h - patch));
+                        albedo *= 1.0h - step(0.72h, fine) * dust * 0.4h;
+
+                        // Goma de la trazada y frenadas: oscuro, y la goma algo más brillante.
+                        albedo *= 1.0h - rubber * 0.52h;
+                        smoothness += rubber * 0.1h;
+                        albedo *= 1.0h - skid * 0.72h;
+
+                        // Grietas selladas con alquitrán (fuera de los parches nuevos).
+                        half crackNoise = SAMPLE_TEXTURE2D(_NoiseTex, sampler_NoiseTex, positionWS.xz / 9.0 + 0.3).r;
+                        half crack = (1.0h - smoothstep(0.0h, 0.02h, abs(crackNoise - 0.5h))) * (1.0h - patch) * 0.9h;
+                        albedo *= 1.0h - crack * 0.55h;
+                        smoothness += crack * 0.15h;
+                    }
                 #endif
 
                 albedo *= _BaseColor.rgb;

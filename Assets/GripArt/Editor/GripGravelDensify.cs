@@ -88,7 +88,7 @@ public static class GripGravelDensify
         File.Copy(scenePath, target, true);
     }
 
-    private static string Densify(Scene scene)
+    internal static string Densify(Scene scene)
     {
         if (!AssetDatabase.IsValidFolder("Assets/GripArt/Generated"))
         {

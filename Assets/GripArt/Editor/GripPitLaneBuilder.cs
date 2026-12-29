@@ -169,7 +169,7 @@ public static class GripPitLaneBuilder
         }
     }
 
-    private static string Build(Scene scene)
+    internal static string Build(Scene scene)
     {
         GameObject pits = FindRoot(scene, "PitStopManager");
         PitStopManager manager = pits != null ? pits.GetComponent<PitStopManager>() : null;

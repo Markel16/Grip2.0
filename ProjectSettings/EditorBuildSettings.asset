@@ -8,10 +8,10 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/MainMenu.unity
     guid: 763c247af5042c7488a04705e7b21937
-  - enabled: 1
+  - enabled: 0
     path: Assets/Scenes/CIrcuito1.unity
     guid: 99c9720ab356a0642a771bea13969a05
-  - enabled: 1
+  - enabled: 0
     path: Assets/Scenes/Circuito2.unity
     guid: aba5eb3a37a1eff499b0028b3fcf52ca
   - enabled: 1
@@ -20,5 +20,11 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/Circuito4.unity
     guid: c1de7cfc66c42dc45b6924145f0c7eff
+  - enabled: 1
+    path: Assets/Scenes/CircuitoHungria.unity
+    guid: bbc65822215c7444a9e6dc0b0e549a5a
+  - enabled: 1
+    path: Assets/Scenes/CircuitoMonaco.unity
+    guid: 2a31583d2ddf43443960f4c3926ffdc4
   m_configObjects:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}

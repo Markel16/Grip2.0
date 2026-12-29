@@ -81,6 +81,7 @@ public static class GripArtSurfaces
         systems.AddComponent<GripGroundInteraction>();
         systems.AddComponent<GripGrassField>();
         systems.AddComponent<GripInfiniteGrass>();
+        systems.AddComponent<GripAsphaltDetail>();
         systems.AddComponent<GripArtStyle>();
         if (changed > 0)
         {

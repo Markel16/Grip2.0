@@ -104,7 +104,8 @@ Shader "Universal Render Pipeline/GripArt/HierbaGPU"
 
             float4 data = _Blades[input.instanceID];
             float3 root = data.xyz;
-            float rnd = data.w;
+            float rnd = frac(data.w);
+            float edge = floor(data.w) / 8.0;     // 0 justo en el borde del césped, 1 a un metro o más
             float r2 = frac(rnd * 7.137 + 0.21);
             float r3 = frac(rnd * 13.71 + 0.53);
             float r4 = frac(rnd * 31.37 + 0.77);
@@ -117,7 +118,8 @@ Shader "Universal Render Pipeline/GripArt/HierbaGPU"
 
             // Matas: zonas con la hierba más alta y otras más rala.
             float clump = Noise(root.xz * 0.11 + 0.5);
-            float height = _BladeHeight * lerp(0.55, 1.35, r2) * lerp(0.6, 1.3, clump) * (0.25 + 0.75 * fade);
+            float edgeScale = lerp(0.35, 1.0, smoothstep(0.2, 1.0, edge));   // en el borde, briznas bajas
+            float height = _BladeHeight * lerp(0.55, 1.35, r2) * lerp(0.6, 1.3, clump) * (0.25 + 0.75 * fade) * edgeScale;
             float width = _BladeWidth * lerp(0.7, 1.3, r3) * (1.0 + (1.0 - fade) * 1.5);
 
             // Orientación: casi de cara a la cámara, con un poco de giro al azar.
@@ -145,7 +147,7 @@ Shader "Universal Render Pipeline/GripArt/HierbaGPU"
             dir = dirLength > 0.01 ? dir / dirLength : windDir;
 
             float3 leanDir = normalize(randomDir * 0.6 + float3(windDir.x, 0, windDir.y) * saturate(windBend * 2.0 + 0.2));
-            float lean = lerp(0.12, 0.4, r3) + windBend;
+            float lean = (lerp(0.12, 0.4, r3) + windBend) * lerp(0.25, 1.0, edge);   // y casi rectas
             float3 offset = float3(0, height * t, 0) + leanDir * (lean * height * t * t);
             offset.y -= abs(lean) * height * t * t * 0.25; // la punta baja un poco al doblarse
             float3 laid = float3(dir.x, 0, dir.y) * (height * t * 0.95) + float3(0, 0.03 * t, 0);

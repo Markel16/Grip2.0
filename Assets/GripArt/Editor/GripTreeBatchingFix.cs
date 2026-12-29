@@ -60,7 +60,7 @@ public static class GripTreeBatchingFix
         EditorUtility.DisplayDialog("Árboles y viento", text + "\n\nCopia de cada escena en CopiasDeSeguridad/Arboles.", "Vale");
     }
 
-    private static int Fix(Scene scene)
+    internal static int Fix(Scene scene)
     {
         int changed = 0;
         foreach (GameObject root in scene.GetRootGameObjects())

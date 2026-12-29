@@ -293,6 +293,11 @@ public sealed class GripInfiniteGrass : MonoBehaviour
             hits.Dispose();
         }
 
+        // Borde del césped: a cuántos texels está el borde (asfalto, grava...), hasta 3. G = 0 fuera del césped,
+        // 1/3 en la primera fila, 2/3 en la segunda y 1 dentro. Las briznas del borde salen más bajas y rectas, para
+        // que no se doblen por encima del asfalto.
+        EdgeDistance(data, mapSize.x, mapSize.y);
+
         groundMap = new Texture2D(mapSize.x, mapSize.y, TextureFormat.RGFloat, false, true)
         {
             name = "Mapa de césped (GripArt)",
@@ -326,6 +331,52 @@ public sealed class GripInfiniteGrass : MonoBehaviour
 
         string name = material.name.ToLowerInvariant();
         return name.Contains("grava") || name.Contains("gravel") || name.Contains("sand");
+    }
+
+    private static void EdgeDistance(float[] data, int w, int h)
+    {
+        const int Max = 3;
+        int[] d = new int[w * h];
+        for (int i = 0; i < d.Length; i++)
+        {
+            d[i] = data[i * 2 + 1] > 0.5f ? Max : 0;
+        }
+
+        // Distancia de tablero (8 vecinos) en dos pasadas.
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                int i = y * w + x;
+                if (d[i] == 0) continue;
+                int m = d[i];
+                if (x > 0) m = Mathf.Min(m, d[i - 1] + 1);
+                if (y > 0) m = Mathf.Min(m, d[i - w] + 1);
+                if (x > 0 && y > 0) m = Mathf.Min(m, d[i - w - 1] + 1);
+                if (x < w - 1 && y > 0) m = Mathf.Min(m, d[i - w + 1] + 1);
+                d[i] = m;
+            }
+        }
+
+        for (int y = h - 1; y >= 0; y--)
+        {
+            for (int x = w - 1; x >= 0; x--)
+            {
+                int i = y * w + x;
+                if (d[i] == 0) continue;
+                int m = d[i];
+                if (x < w - 1) m = Mathf.Min(m, d[i + 1] + 1);
+                if (y < h - 1) m = Mathf.Min(m, d[i + w] + 1);
+                if (x < w - 1 && y < h - 1) m = Mathf.Min(m, d[i + w + 1] + 1);
+                if (x > 0 && y < h - 1) m = Mathf.Min(m, d[i + w - 1] + 1);
+                d[i] = m;
+            }
+        }
+
+        for (int i = 0; i < d.Length; i++)
+        {
+            data[i * 2 + 1] = d[i] / (float)Max;
+        }
     }
 
     private bool IsGrass(Collider collider, int triangle)
