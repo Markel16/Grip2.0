@@ -17,22 +17,26 @@ public static class RaceGrid
         "ROSSI", "VARGAS", "NOVAK", "TANAKA", "KELLER", "MORENO", "LAURENT", "SILVA", "BRANDT", "OKAFOR", "LINDQVIST", "CASTRO"
     };
 
-    // Colores de carrocería de los rivales (el verde es el del jugador).
+    // Colores de carrocería de los rivales (el verde es el del jugador). Los 7 primeros son los de los coches GripCar
+    // de GripArt (los mismos valores que sus materiales Body_<Color>); blanco y negro solo salen con 8 o 9 rivales.
     private static readonly Color[] TeamColors =
     {
-        new Color(0.85f, 0.08f, 0.1f),  // rojo
-        new Color(0.12f, 0.32f, 0.9f),  // azul
-        new Color(1f, 0.48f, 0.05f),    // naranja
-        new Color(1f, 0.84f, 0.1f),     // amarillo
-        new Color(0.55f, 0.2f, 0.85f),  // morado
-        new Color(0.93f, 0.93f, 0.95f), // blanco
-        new Color(0.12f, 0.12f, 0.14f), // negro
-        new Color(0.1f, 0.78f, 0.9f),   // celeste
-        new Color(1f, 0.35f, 0.62f),    // rosa
+        new Color(0.9309f, 0.2478f, 0.2209f), // rojo     (Body_Rojo)
+        new Color(0.2209f, 0.5064f, 0.9309f), // azul     (Body_Azul)
+        new Color(0.9912f, 0.6262f, 0.1517f), // naranja  (Body_Naranja)
+        new Color(0.9912f, 0.8650f, 0.1517f), // amarillo (Body_Amarillo)
+        new Color(0.7014f, 0.3133f, 0.8808f), // morado   (Body_Morado)
+        new Color(0.1517f, 0.8543f, 0.9063f), // cian     (Body_Cian)
+        new Color(0.9777f, 0.4845f, 0.7674f), // rosa     (Body_Rosa)
+        new Color(0.93f, 0.93f, 0.95f),       // blanco
+        new Color(0.12f, 0.12f, 0.14f),       // negro
     };
 
-    // Nombre del material de la carrocería en el modelo del coche (raceCarGreen de Kenney).
-    private const string BodyMaterialName = "grass";
+    // Cuántos de TeamColors son los de GripArt (salen antes que el resto).
+    private const int GripArtColorCount = 7;
+
+    // Material de la carrocería: "Body_<Color>" en los GripCar de GripArt, "grass" en el raceCarGreen de Kenney.
+    private static readonly string[] BodyMaterialPrefixes = { "Body_", "grass" };
     // Metros entre un coche y el siguiente de la parrilla (en columnas alternas: 2 × esto en la misma columna).
     private const float SlotSpacing = 4.5f;
     // Separación entre columnas si los dos coches de la escena están en la misma línea.
@@ -124,7 +128,7 @@ public static class RaceGrid
 
         // Nombres y colores al azar (sin repetir).
         int[] nameOrder = Shuffled(DriverNames.Length);
-        int[] colorOrder = Shuffled(TeamColors.Length);
+        int[] colorOrder = ColorOrder();
         Dictionary<(Material, int), Material> paintCache = new Dictionary<(Material, int), Material>();
         for (int i = 0; i < aiCars.Count; i++)
         {
@@ -304,7 +308,7 @@ public static class RaceGrid
             for (int i = 0; i < materials.Length; i++)
             {
                 Material material = materials[i];
-                if (material == null || !material.name.StartsWith(BodyMaterialName))
+                if (material == null || !IsBodyMaterial(material.name))
                 {
                     continue;
                 }
@@ -334,6 +338,38 @@ public static class RaceGrid
                 renderer.sharedMaterials = materials;
             }
         }
+    }
+
+    private static bool IsBodyMaterial(string materialName)
+    {
+        foreach (string prefix in BodyMaterialPrefixes)
+        {
+            if (materialName.StartsWith(prefix))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Primero los colores de GripArt (al azar), luego el resto (al azar). Así nunca se repite uno hasta agotarlos.
+    private static int[] ColorOrder()
+    {
+        int[] art = Shuffled(GripArtColorCount);
+        int[] extra = Shuffled(TeamColors.Length - GripArtColorCount);
+        int[] order = new int[TeamColors.Length];
+        for (int i = 0; i < art.Length; i++)
+        {
+            order[i] = art[i];
+        }
+
+        for (int i = 0; i < extra.Length; i++)
+        {
+            order[art.Length + i] = GripArtColorCount + extra[i];
+        }
+
+        return order;
     }
 
     private static int[] Shuffled(int count)

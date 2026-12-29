@@ -144,6 +144,28 @@ public static class RacingLineMenu
         Debug.Log(message);
     }
 
+    private static Vector3[] suppliedCenters;
+    private static Vector3[] suppliedNormals;
+    private static float[] suppliedHalfWidths;
+
+    // Las 3 trazadas a partir de una línea central conocida (puntos cada RacingLine.PointSpacing, en orden de carrera).
+    public static bool CreateLinesFromCenterline(Vector3[] centers, Vector3[] normals, float[] halfWidths, out string message)
+    {
+        suppliedCenters = centers;
+        suppliedNormals = normals;
+        suppliedHalfWidths = halfWidths;
+        try
+        {
+            return CreateAutomaticLines(out message);
+        }
+        finally
+        {
+            suppliedCenters = null;
+            suppliedNormals = null;
+            suppliedHalfWidths = null;
+        }
+    }
+
     public static bool CreateAutomaticLines(out string message, bool keepReliable = false)
     {
         ArcadeCarController playerCar = FindPlayerCar();
@@ -163,8 +185,24 @@ public static class RacingLineMenu
         // Un RacingLine temporal solo para recorrer el asfalto; no se guarda en la escena.
         GameObject tracerObject = new GameObject("TrazadoTemporal") { hideFlags = HideFlags.HideAndDontSave };
         RacingLine tracer = tracerObject.AddComponent<RacingLine>();
-        bool traced = tracer.TraceTrack(playerCar.transform.position, directionHints.ToArray(),
-            out Vector3[] centers, out float[] halfWidths, out Vector3[] normals, out string error);
+        Vector3[] centers;
+        float[] halfWidths;
+        Vector3[] normals;
+        string error = null;
+        bool traced;
+        if (suppliedCenters != null)
+        {
+            // Circuitos generados (SplineCircuitBuilder): ya se conoce la línea central exacta, no hace falta recorrer el asfalto.
+            centers = suppliedCenters;
+            halfWidths = suppliedHalfWidths;
+            normals = suppliedNormals;
+            traced = true;
+        }
+        else
+        {
+            traced = tracer.TraceTrack(playerCar.transform.position, directionHints.ToArray(),
+                out centers, out halfWidths, out normals, out error);
+        }
 
         // nombre, fiable, peso, estilo, alcance (m), iteraciones, margen al borde (m)
         // Estilo 0 = trazada de carreras: la banda elástica busca el camino más corto y rápido ('alcance' = lo que mira

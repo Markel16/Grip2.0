@@ -14,5 +14,11 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/Circuito2.unity
     guid: aba5eb3a37a1eff499b0028b3fcf52ca
+  - enabled: 1
+    path: Assets/Scenes/Circuito3.unity
+    guid: 1166ed983434f5b4f8f0b0dae6d19b86
+  - enabled: 1
+    path: Assets/Scenes/Circuito4.unity
+    guid: c1de7cfc66c42dc45b6924145f0c7eff
   m_configObjects:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}

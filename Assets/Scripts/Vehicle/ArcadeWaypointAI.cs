@@ -1184,6 +1184,19 @@ public sealed class ArcadeWaypointAI : MonoBehaviour
         toEntry.y = 0f;
         Vector3 toApproach = GetPitApproachPoint() - transform.position;
         toApproach.y = 0f;
+        if (UsesRacingLine)
+        {
+            // Solo cuando la entrada viene de verdad por delante en la vuelta: en circuitos con una parte pasando junto
+            // al pit lane (las eses al lado de la recta) no se tira a por la entrada a través del césped y el muro.
+            int count = racingLine.Count;
+            int entryIndex = racingLine.FindClosestIndex(pitTarget.position);
+            float metersAhead = (((entryIndex - lineIndex) % count) + count) % count * racingLine.PointSpacing;
+            if (metersAhead > 60f)
+            {
+                return false;
+            }
+        }
+
         return (toEntry.magnitude < 30f && Vector3.Dot(forward, toEntry.normalized) > 0.3f)
             || (toApproach.magnitude < 25f && Vector3.Dot(forward, toApproach.normalized) > 0.3f);
     }

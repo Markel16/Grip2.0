@@ -21,7 +21,9 @@ public static class GameSettings
     // ---------- Gráficos ----------
     // -1..1 (0 = sin cambio). Se aplica como exposición: ±1,2 pasos.
     public static float Brightness { get => GetF("opt.brightness", 0f); set => SetF("opt.brightness", value); }
-    public static int Quality { get => Get("opt.quality", -1); set => Set("opt.quality", value); }
+    // Índice del nivel de calidad (Bajo, Medio, Alto); -1 = el de por defecto del proyecto (Alto). La clave antigua
+    // "opt.quality" era de cuando solo había Mobile / PC y ya no se lee.
+    public static int Quality { get => Get("opt.calidad", -1); set => Set("opt.calidad", value); }
     public static int Fullscreen { get => Get("opt.fullscreen", 1); set => Set("opt.fullscreen", value); }
     public static int VSync { get => Get("opt.vsync", 1); set => Set("opt.vsync", value); }
     // índice en FpsOptions
@@ -127,7 +129,7 @@ public static class GameSettings
     {
         string[] keys =
         {
-            "opt.racingLine", "opt.brakeAssist", "opt.abs", "opt.tc", "opt.esc", "opt.brightness", "opt.quality",
+            "opt.racingLine", "opt.brakeAssist", "opt.abs", "opt.tc", "opt.esc", "opt.brightness", "opt.calidad", "opt.quality",
             "opt.fullscreen", "opt.vsync", "opt.fps", "opt.showFps", "opt.volMaster", "opt.volMusic", "opt.volFx",
             "opt.units", "opt.vibration", "opt.steerSens"
         };

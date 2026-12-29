@@ -194,7 +194,7 @@ public sealed class OptionsPanel : MonoBehaviour
             () => (GameSettings.Brightness + 1f) * 0.5f,
             v => GameSettings.Brightness = Mathf.Round((v * 2f - 1f) * 20f) / 20f));
         graphics.Add(Choice("Calidad gráfica",
-            "Baja: más FPS en ordenadores lentos. Alta: sombras y efectos completos.",
+            "Bajo: más FPS en ordenadores lentos. Medio: equilibrado. Alto: bordes suaves, sombras hasta más lejos y más hierba.",
             QualityNames(), () => QualitySettings.GetQualityLevel(), v => GameSettings.Quality = v));
         graphics.Add(Choice("Pantalla",
             "Pantalla completa o en ventana (en el editor de Unity no cambia nada).",
@@ -246,7 +246,7 @@ public sealed class OptionsPanel : MonoBehaviour
         string[] labels = new string[names.Length];
         for (int i = 0; i < names.Length; i++)
         {
-            labels[i] = names[i] == "Mobile" ? "Baja" : names[i] == "PC" ? "Alta" : names[i];
+            labels[i] = names[i] == "Mobile" ? "Bajo" : names[i] == "PC" ? "Alto" : names[i];
         }
 
         return labels;

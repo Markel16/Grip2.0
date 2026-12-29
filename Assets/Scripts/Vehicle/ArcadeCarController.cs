@@ -68,6 +68,9 @@ public sealed class ArcadeCarController : MonoBehaviour
     [SerializeField, Min(0f)] private float antiRollStiffness = 20f;
     [Tooltip("Amortigua el balanceo lateral para que no rebote.")]
     [SerializeField, Min(0f)] private float antiRollDamping = 4f;
+    [Tooltip("Gravedad extra (en 'g') solo cuando las 4 ruedas están en el aire: al pasar una cresta o una rampa el coche vuelve " +
+        "enseguida al suelo en vez de salir volando. Con alguna rueda en el suelo no hace nada, así que no cambia la conducción.")]
+    [SerializeField, Min(0f)] private float airborneExtraGravity = 1.5f;
 
     [Header("Frenada (F1)")]
     [Tooltip("Frena con las 4 ruedas repartiendo la fuerza con Front Brake Bias, en vez de usar el Brake Multiplier de cada rueda.")]
@@ -876,8 +879,15 @@ public sealed class ArcadeCarController : MonoBehaviour
 
     private void ApplyAerodynamicsAndAntiRoll()
     {
-        if (vehicleBody == null || !AnyWheelGrounded())
+        if (vehicleBody == null)
         {
+            return;
+        }
+
+        if (!AnyWheelGrounded())
+        {
+            // En el aire: más "peso" para que caiga antes (la masa sola no lo haría: todo cae igual de rápido).
+            vehicleBody.AddForce(Physics.gravity * airborneExtraGravity, ForceMode.Acceleration);
             return;
         }
 

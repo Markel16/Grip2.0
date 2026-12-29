@@ -41,8 +41,9 @@ public sealed class RaceLighting : MonoBehaviour
 
     [SerializeField] private Look sunny = new Look
     {
-        zenith = new Color(0.22f, 0.45f, 0.84f),
-        horizon = new Color(0.72f, 0.82f, 0.93f),
+        // Aspecto arcade (GripArt): cielo más azul y colores más vivos.
+        zenith = new Color(0.12f, 0.42f, 0.95f),
+        horizon = new Color(0.68f, 0.84f, 1f),
         ground = new Color(0.38f, 0.36f, 0.32f),
         clouds = 0.4f,
         cloudLit = new Color(1f, 0.99f, 0.97f),
@@ -54,10 +55,10 @@ public sealed class RaceLighting : MonoBehaviour
         ambientEquator = new Color(0.58f, 0.6f, 0.62f),
         ambientGround = new Color(0.29f, 0.29f, 0.28f),
         fogDensity = 0.0018f,
-        colorFilter = new Color(1.03f, 1.03f, 1.03f),
-        saturation = 6f,
-        contrast = 20f,
-        temperature = 0f
+        colorFilter = new Color(1.05f, 1.04f, 1.03f),
+        saturation = 18f,
+        contrast = 14f,
+        temperature = 2f
     };
 
     [SerializeField] private Look rainy = new Look
@@ -92,9 +93,9 @@ public sealed class RaceLighting : MonoBehaviour
     [SerializeField] private Vector2 lightningIntervalSeconds = new Vector2(14f, 40f);
 
     [Header("Postprocesado")]
-    [Tooltip("ACES da un aspecto más de cine que el Neutral de Unity.")]
-    [SerializeField] private bool filmicTonemapping = true;
-    [SerializeField, Range(0f, 1f)] private float bloom = 0.35f;
+    [Tooltip("ACES da un aspecto más de cine que el Neutral de Unity, pero apaga los colores vivos del estilo arcade.")]
+    [SerializeField] private bool filmicTonemapping = false;
+    [SerializeField, Range(0f, 1f)] private float bloom = 0.4f;
     [SerializeField, Range(0f, 0.6f)] private float vignette = 0.22f;
 
     private Material skyMaterial;
@@ -103,6 +104,8 @@ public sealed class RaceLighting : MonoBehaviour
     private ColorAdjustments colorAdjustments;
     private WhiteBalance whiteBalance;
     private ReflectionProbe skyProbe;
+    private Bloom bloomEffect;
+    private int appliedQuality = -1;
     private float lastProbeCloud = -1f;
     private float probeTimer;
     private float nextLightning;
@@ -161,6 +164,11 @@ public sealed class RaceLighting : MonoBehaviour
 
     private void Update()
     {
+        if (QualitySettings.GetQualityLevel() != appliedQuality)
+        {
+            ApplyQuality();
+        }
+
         UpdateLightning();
         float cloud = RaceWeather.CurrentCloud;
         Apply(cloud, false);
@@ -321,7 +329,7 @@ public sealed class RaceLighting : MonoBehaviour
         whiteBalance = profile.Add<WhiteBalance>();
         whiteBalance.temperature.overrideState = true;
 
-        Bloom bloomEffect = profile.Add<Bloom>();
+        bloomEffect = profile.Add<Bloom>();
         bloomEffect.intensity.Override(bloom);
         bloomEffect.threshold.Override(0.95f);
         bloomEffect.scatter.Override(0.65f);
@@ -331,6 +339,20 @@ public sealed class RaceLighting : MonoBehaviour
         vignetteEffect.smoothness.Override(0.45f);
 
         volume.sharedProfile = profile;
+    }
+
+    // Bloom según la calidad gráfica (GripQuality): en Bajo no hay; en Medio se calcula a un cuarto de resolución.
+    private void ApplyQuality()
+    {
+        appliedQuality = QualitySettings.GetQualityLevel();
+        if (bloomEffect == null)
+        {
+            return;
+        }
+
+        GripQuality.Level level = GripQuality.Current;
+        bloomEffect.active = level != GripQuality.Level.Bajo;
+        bloomEffect.downscale.Override(level == GripQuality.Level.Medio ? BloomDownscaleMode.Quarter : BloomDownscaleMode.Half);
     }
 
     // Sonda que solo ve el cielo: lo que reflejan la pista mojada y los cristales.

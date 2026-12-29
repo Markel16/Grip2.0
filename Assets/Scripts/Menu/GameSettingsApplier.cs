@@ -106,16 +106,32 @@ public static class GameSettingsApplier
 
             if (!Application.isEditor)
             {
-                FullScreenMode wantedMode = GameSettings.Fullscreen == 1 ? FullScreenMode.FullScreenWindow : FullScreenMode.Windowed;
-                if (Screen.fullScreenMode != wantedMode)
-                {
-                    Screen.fullScreenMode = wantedMode;
-                }
+                ApplyScreenMode();
             }
         }
 
         ApplyBrightness();
         ApplyFpsCounter();
+    }
+
+    // Pantalla completa siempre a la resolución del monitor: si solo se cambia el modo, Unity se queda con la resolución
+    // de la ventana (1024x768) y la estira, y se ve borroso. En ventana: tres cuartos del monitor.
+    private static void ApplyScreenMode()
+    {
+        DisplayInfo display = Screen.mainWindowDisplayInfo;
+        int width = display.width > 0 ? display.width : Screen.currentResolution.width;
+        int height = display.height > 0 ? display.height : Screen.currentResolution.height;
+        if (GameSettings.Fullscreen == 1)
+        {
+            if (Screen.fullScreenMode != FullScreenMode.FullScreenWindow || Screen.width != width || Screen.height != height)
+            {
+                Screen.SetResolution(width, height, FullScreenMode.FullScreenWindow);
+            }
+        }
+        else if (Screen.fullScreenMode != FullScreenMode.Windowed)
+        {
+            Screen.SetResolution(Mathf.RoundToInt(width * 0.75f), Mathf.RoundToInt(height * 0.75f), FullScreenMode.Windowed);
+        }
     }
 
     private static void ApplyBrightness()
