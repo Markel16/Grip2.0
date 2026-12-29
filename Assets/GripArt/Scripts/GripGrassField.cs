@@ -48,6 +48,7 @@ public sealed class GripGrassField : MonoBehaviour
     private float activeDensity;
     private float activeDistance;
     private int appliedQuality = -1;
+    private int appliedStyleVersion = -1;
 
     private void Start()
     {
@@ -160,6 +161,20 @@ public sealed class GripGrassField : MonoBehaviour
         if (QualitySettings.GetQualityLevel() != appliedQuality)
         {
             ApplyQuality();
+        }
+
+        if (GripArtStyle.Version != appliedStyleVersion)
+        {
+            appliedStyleVersion = GripArtStyle.Version;
+            // Con el estilo arcade, las briznas usan los verdes de la paleta (menos chillones).
+            material.SetColor("_ColorBase", GripArtStyle.Enabled ? GripArtStyle.Palette.BladeBase : baseColor);
+            material.SetColor("_ColorTip", GripArtStyle.Enabled ? GripArtStyle.Palette.BladeTip : tipColor);
+        }
+
+        // Con la hierba infinita (GripInfiniteGrass) activa, esta no se dibuja. F7 vuelve a esta para comparar.
+        if (GripInfiniteGrass.Active)
+        {
+            return;
         }
 
         GeometryUtility.CalculateFrustumPlanes(camera, frustum);

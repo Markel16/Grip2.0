@@ -19,13 +19,15 @@ public sealed class GripGroundInteraction : MonoBehaviour
     [SerializeField, Min(0.5f)] private float grassRecoverSeconds = 7f;
     [Tooltip("Segundos que tarda un surco en la grava en rellenarse del todo.")]
     [SerializeField, Min(1f)] private float gravelRecoverSeconds = 45f;
+    [Tooltip("Cuánto se excava la grava por segundo con la rueda encima (pasar varias veces o patinar hace el surco más hondo).")]
+    [SerializeField, Range(0f, 5f)] private float gravelDigRate = 1.4f;
     [Tooltip("Ancho de la marca respecto al radio de la rueda.")]
     [SerializeField, Range(0.5f, 3f)] private float markWidth = 1.2f;
 
     [Header("Partículas")]
     [SerializeField] private bool particles = true;
     [Tooltip("Piedrecitas por segundo por cada m/s de velocidad, en cada rueda.")]
-    [SerializeField, Min(0f)] private float gravelChunksRate = 5f;
+    [SerializeField, Min(0f)] private float gravelChunksRate = 7f;
     [SerializeField, Min(0f)] private float dustRate = 1.6f;
     [SerializeField, Min(0f)] private float grassBitsRate = 3f;
 
@@ -245,7 +247,7 @@ public sealed class GripGroundInteraction : MonoBehaviour
             ProcessTire(tire, dt);
         }
 
-        trailMaterial.SetVector("_Recover", new Vector4(dt / grassRecoverSeconds, dt / gravelRecoverSeconds, 0f, 0f));
+        trailMaterial.SetVector("_Recover", new Vector4(dt / grassRecoverSeconds, dt / gravelRecoverSeconds, dt * gravelDigRate, 0f));
         trailMaterial.SetFloat("_StampCount", stampCount);
         trailMaterial.SetVectorArray("_Stamps", stamps);
         trailMaterial.SetVectorArray("_StampsB", stampsB);

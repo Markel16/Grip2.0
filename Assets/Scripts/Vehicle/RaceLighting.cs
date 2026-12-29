@@ -61,6 +61,39 @@ public sealed class RaceLighting : MonoBehaviour
         temperature = 2f
     };
 
+    // Estilo arcade de GripArtStyle (tipo Art of Rally): sol cálido y bajo, sombras azuladas por la luz ambiente del cielo,
+    // colores de paleta sin saturar de más y niebla del color del horizonte. Se usa en lugar de 'sunny' mientras el
+    // estilo está activado (F8 lo cambia en Play).
+    [SerializeField] private Look arcade = new Look
+    {
+        zenith = new Color(0.24f, 0.5f, 0.9f),
+        horizon = new Color(0.74f, 0.85f, 0.94f),
+        ground = new Color(0.45f, 0.42f, 0.36f),
+        clouds = 0.35f,
+        cloudLit = new Color(1f, 0.98f, 0.94f),
+        cloudShade = new Color(0.7f, 0.72f, 0.8f),
+        sunColor = new Color(1f, 0.94f, 0.84f),
+        sunIntensity = 1.35f,
+        shadowStrength = 1f,
+        ambientSky = new Color(0.4f, 0.5f, 0.74f),
+        ambientEquator = new Color(0.52f, 0.54f, 0.57f),
+        ambientGround = new Color(0.36f, 0.34f, 0.3f),
+        fogDensity = 0.0028f,
+        colorFilter = new Color(1.02f, 1f, 0.97f),
+        saturation = 20f,
+        contrast = 15f,
+        temperature = 2f
+    };
+
+    [Tooltip("Giro del sol con el estilo arcade: 32° de altura para sombras largas.")]
+    [SerializeField] private Vector3 arcadeSunAngles = new Vector3(32f, -40f, 0f);
+
+    private Quaternion originalSunRotation;
+    private bool sunRotationSaved;
+    private int appliedStyleVersion = -1;
+
+    private Look Day => GripArtStyle.Enabled ? arcade : sunny;
+
     [SerializeField] private Look rainy = new Look
     {
         zenith = new Color(0.34f, 0.37f, 0.42f),
@@ -171,6 +204,13 @@ public sealed class RaceLighting : MonoBehaviour
 
         UpdateLightning();
         float cloud = RaceWeather.CurrentCloud;
+        if (GripArtStyle.Version != appliedStyleVersion)
+        {
+            appliedStyleVersion = GripArtStyle.Version;
+            ApplySunAngle();
+            Apply(cloud, true);
+        }
+
         Apply(cloud, false);
         UpdateWetSurfaces(RaceWeather.CurrentWetness);
 
@@ -192,17 +232,18 @@ public sealed class RaceLighting : MonoBehaviour
         }
 
         cloudSmoothed = cloud;
+        Look day = Day;
         float t = Mathf.SmoothStep(0f, 1f, cloud);
 
         if (skyMaterial != null)
         {
-            skyMaterial.SetColor("_ZenithColor", Color.Lerp(sunny.zenith, rainy.zenith, t));
-            skyMaterial.SetColor("_HorizonColor", Color.Lerp(sunny.horizon, rainy.horizon, t));
-            skyMaterial.SetColor("_GroundColor", Color.Lerp(sunny.ground, rainy.ground, t));
-            skyMaterial.SetFloat("_CloudCover", Mathf.Lerp(sunny.clouds, rainy.clouds, t));
-            skyMaterial.SetColor("_CloudColor", Color.Lerp(sunny.cloudLit, rainy.cloudLit, t));
-            skyMaterial.SetColor("_CloudShade", Color.Lerp(sunny.cloudShade, rainy.cloudShade, t));
-            skyMaterial.SetColor("_SunColor", Color.Lerp(sunny.sunColor, rainy.sunColor, t));
+            skyMaterial.SetColor("_ZenithColor", Color.Lerp(day.zenith, rainy.zenith, t));
+            skyMaterial.SetColor("_HorizonColor", Color.Lerp(day.horizon, rainy.horizon, t));
+            skyMaterial.SetColor("_GroundColor", Color.Lerp(day.ground, rainy.ground, t));
+            skyMaterial.SetFloat("_CloudCover", Mathf.Lerp(day.clouds, rainy.clouds, t));
+            skyMaterial.SetColor("_CloudColor", Color.Lerp(day.cloudLit, rainy.cloudLit, t));
+            skyMaterial.SetColor("_CloudShade", Color.Lerp(day.cloudShade, rainy.cloudShade, t));
+            skyMaterial.SetColor("_SunColor", Color.Lerp(day.sunColor, rainy.sunColor, t));
             skyMaterial.SetFloat("_Overcast", t);
             skyMaterial.SetFloat("_Flash", flash);
             if (sun != null)
@@ -213,28 +254,28 @@ public sealed class RaceLighting : MonoBehaviour
 
         if (sun != null)
         {
-            sun.color = Color.Lerp(sunny.sunColor, rainy.sunColor, t);
-            sun.intensity = Mathf.Lerp(sunny.sunIntensity, rainy.sunIntensity, t) + flash * 1.5f;
-            sun.shadowStrength = Mathf.Lerp(sunny.shadowStrength, rainy.shadowStrength, t);
+            sun.color = Color.Lerp(day.sunColor, rainy.sunColor, t);
+            sun.intensity = Mathf.Lerp(day.sunIntensity, rainy.sunIntensity, t) + flash * 1.5f;
+            sun.shadowStrength = Mathf.Lerp(day.shadowStrength, rainy.shadowStrength, t);
         }
 
         float flashBoost = 1f + flash * 2.5f;
-        RenderSettings.ambientSkyColor = Color.Lerp(sunny.ambientSky, rainy.ambientSky, t) * flashBoost;
-        RenderSettings.ambientEquatorColor = Color.Lerp(sunny.ambientEquator, rainy.ambientEquator, t) * flashBoost;
-        RenderSettings.ambientGroundColor = Color.Lerp(sunny.ambientGround, rainy.ambientGround, t) * flashBoost;
-        RenderSettings.fogColor = Color.Lerp(sunny.horizon, rainy.horizon, t) * Mathf.Lerp(0.95f, 0.85f, t);
-        RenderSettings.fogDensity = Mathf.Lerp(sunny.fogDensity, rainy.fogDensity, t);
+        RenderSettings.ambientSkyColor = Color.Lerp(day.ambientSky, rainy.ambientSky, t) * flashBoost;
+        RenderSettings.ambientEquatorColor = Color.Lerp(day.ambientEquator, rainy.ambientEquator, t) * flashBoost;
+        RenderSettings.ambientGroundColor = Color.Lerp(day.ambientGround, rainy.ambientGround, t) * flashBoost;
+        RenderSettings.fogColor = Color.Lerp(day.horizon, rainy.horizon, t) * Mathf.Lerp(0.95f, 0.85f, t);
+        RenderSettings.fogDensity = Mathf.Lerp(day.fogDensity, rainy.fogDensity, t);
 
         if (colorAdjustments != null)
         {
-            colorAdjustments.colorFilter.value = Color.Lerp(sunny.colorFilter, rainy.colorFilter, t);
-            colorAdjustments.saturation.value = Mathf.Lerp(sunny.saturation, rainy.saturation, t);
-            colorAdjustments.contrast.value = Mathf.Lerp(sunny.contrast, rainy.contrast, t);
+            colorAdjustments.colorFilter.value = Color.Lerp(day.colorFilter, rainy.colorFilter, t);
+            colorAdjustments.saturation.value = Mathf.Lerp(day.saturation, rainy.saturation, t);
+            colorAdjustments.contrast.value = Mathf.Lerp(day.contrast, rainy.contrast, t);
         }
 
         if (whiteBalance != null)
         {
-            whiteBalance.temperature.value = Mathf.Lerp(sunny.temperature, rainy.temperature, t);
+            whiteBalance.temperature.value = Mathf.Lerp(day.temperature, rainy.temperature, t);
         }
     }
 
@@ -270,6 +311,26 @@ public sealed class RaceLighting : MonoBehaviour
         {
             nextLightning = Random.Range(lightningIntervalSeconds.x, lightningIntervalSeconds.y);
             flashTimer = 0.45f;
+        }
+    }
+
+    private void ApplySunAngle()
+    {
+        if (sun == null)
+        {
+            return;
+        }
+
+        if (!sunRotationSaved)
+        {
+            originalSunRotation = sun.transform.rotation;
+            sunRotationSaved = true;
+        }
+
+        sun.transform.rotation = GripArtStyle.Enabled ? Quaternion.Euler(arcadeSunAngles) : originalSunRotation;
+        if (skyProbe != null)
+        {
+            skyProbe.RenderProbe();
         }
     }
 

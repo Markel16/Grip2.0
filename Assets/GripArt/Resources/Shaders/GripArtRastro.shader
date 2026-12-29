@@ -21,7 +21,7 @@ Shader "Hidden/GripArt/Rastro"
 
             TEXTURE2D(_MainTex); SAMPLER(sampler_MainTex);
             float4 _Rect;          // x, z mínimas; 1/ancho, 1/largo
-            float4 _Recover;       // cuánto se recupera en este fotograma: x = hierba, y = grava
+            float4 _Recover;       // en este fotograma: x = recuperación de la hierba, y = de la grava, z = cuánto se excava la grava
             float _StampCount;     // float: Material.SetInt envía floats, y leído como int daría basura
             float4 _Stamps[64];    // x, z, radio, fuerza en la hierba
             float4 _StampsB[64];   // dirección x, dirección z, fuerza en la grava, -
@@ -72,7 +72,9 @@ Shader "Hidden/GripArt/Rastro"
                     }
 
                     value.r = max(value.r, f * stamp.w);
-                    value.g = max(value.g, f * extra.z);
+                    // La grava se hunde al pasar y se excava más cuanto más tiempo gira la rueda encima (z).
+                    value.g = max(value.g, f * extra.z * 0.6);
+                    value.g = min(1.0, value.g + f * extra.z * _Recover.z);
                     value.ba = lerp(value.ba, extra.xy, saturate(f * 1.5));
                 }
 

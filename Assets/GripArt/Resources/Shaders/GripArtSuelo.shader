@@ -1,7 +1,9 @@
 // Suelo de GripArt: asfalto, hormigón, grava y césped con texturas en coordenadas del mundo (sin depender de las UV de
 // la malla) y variación a gran escala para que no se note la repetición.
 //  - Grava: donde pasan las ruedas (mapa de rastro global _GripTrailMap, canal G) se hunde y deja surcos con los bordes
-//    levantados, como en la nieve; se va rellenando poco a poco.
+//    levantados, como en la nieve; se va rellenando poco a poco. Con la grava profunda (_GripDeepGravel, estilo
+//    GroundLite) el surco se hace más hondo cuanto más se pisa, la grava apartada forma un reborde ancho, la normal sale
+//    de la altura y en el fondo queda el dibujo del neumático. Necesita la malla densa (Grip > Circuitos > Densificar grava).
 //  - Césped: donde lo pisan (canal R) queda una marca más clara (hierba tumbada) que se recupera.
 // Se llama "Universal Render Pipeline/..." a propósito: RaceLighting solo moja los materiales de URP y lo hace
 // cambiando _BaseColor y _Smoothness, que este shader usa igual que el Lit.
@@ -51,6 +53,13 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
         float _GripTrailTexel;   // 1 / resolución
         float _GripTrailOn;
 
+        // Estilo arcade (GripArtStyle): hierba en 2-3 tonos con manchas grandes.
+        float _GripStyleOn;
+        half4 _GripGrassA;
+        half4 _GripGrassB;
+        half4 _GripGrassC;
+        float _GripGrassPatchScale;
+
         float2 TrailUV(float3 positionWS)
         {
             return (positionWS.xz - _GripTrailRect.xy) * _GripTrailRect.zw;
@@ -63,17 +72,62 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
             return SAMPLE_TEXTURE2D_LOD(_GripTrailMap, sampler_GripTrailMap, uv, 0) * inside;
         }
 
-        // Altura de la grava hundida: surco (negativo) con un reborde alrededor (positivo).
+        // Grava profunda (estilo GroundLite): la pone GripInfiniteGrass a 1 y F7 la quita para comparar.
+        float _GripDeepGravel;
+
+        float TrailG(float2 uv)
+        {
+            return SAMPLE_TEXTURE2D_LOD(_GripTrailMap, sampler_GripTrailMap, uv, 0).g;
+        }
+
+        // Altura de la grava, en unidades de _RutDepth: surco (negativo) y, alrededor, la grava que la rueda ha apartado
+        // (reborde positivo). Con la grava profunda el reborde es más ancho y más alto, como la nieve o el barro.
         float RutHeight(float2 uv)
         {
-            float t = _GripTrailTexel * 2.0;
-            float c = SAMPLE_TEXTURE2D_LOD(_GripTrailMap, sampler_GripTrailMap, uv, 0).g;
-            float ring = SAMPLE_TEXTURE2D_LOD(_GripTrailMap, sampler_GripTrailMap, uv + float2(t, 0), 0).g
-                       + SAMPLE_TEXTURE2D_LOD(_GripTrailMap, sampler_GripTrailMap, uv - float2(t, 0), 0).g
-                       + SAMPLE_TEXTURE2D_LOD(_GripTrailMap, sampler_GripTrailMap, uv + float2(0, t), 0).g
-                       + SAMPLE_TEXTURE2D_LOD(_GripTrailMap, sampler_GripTrailMap, uv - float2(0, t), 0).g;
-            float berm = saturate(ring * 0.25 - c) * 0.6;
-            return -c + berm;
+            float c = TrailG(uv);
+            if (_GripDeepGravel < 0.5)
+            {
+                float t = _GripTrailTexel * 2.0;
+                float ring = TrailG(uv + float2(t, 0)) + TrailG(uv - float2(t, 0)) + TrailG(uv + float2(0, t)) + TrailG(uv - float2(0, t));
+                return -c + saturate(ring * 0.25 - c) * 0.6;
+            }
+
+            // Dos anillos de 6 muestras: a 0,4 m y a 0,85 m del punto.
+            float r1 = 0.4 * _GripTrailRect.z;
+            float r2 = 0.85 * _GripTrailRect.z;
+            float nearRing = 0.0, farRing = 0.0;
+            [unroll] for (int i = 0; i < 6; i++)
+            {
+                float a = i * 1.0471976;
+                float2 d = float2(cos(a), sin(a));
+                float2 d2 = float2(cos(a + 0.5235988), sin(a + 0.5235988));
+                nearRing += TrailG(uv + d * r1);
+                farRing += TrailG(uv + d2 * r2);
+            }
+
+            float around = nearRing * (0.7 / 6.0) + farRing * (0.3 / 6.0);
+            float berm = saturate(around - c * 0.85);
+            berm = berm * (2.0 - berm);            // reborde redondeado
+            return -c + berm * 0.65;
+        }
+
+        // Máscara de grava (GripInfiniteGrass): el césped que queda del todo debajo de la grava no se dibuja (en ninguna
+        // pasada), así no asoma en verde por el fondo de los surcos profundos. Bajo puentes no hay grava: no afecta.
+        TEXTURE2D(_GripGravelMask); SAMPLER(sampler_GripGravelMask);
+        float4 _GripGravelMaskRect;
+        float _GripGravelMaskOn;
+
+        void ClipUnderGravel(float3 positionWS)
+        {
+            #if defined(_SURFACE_GRASS)
+                if (_GripDeepGravel > 0.5 && _GripGravelMaskOn > 0.5)
+                {
+                    float2 uv = (positionWS.xz - _GripGravelMaskRect.xy) * _GripGravelMaskRect.zw;
+                    float inside = all(uv > 0.0) * all(uv < 1.0);
+                    float mask = SAMPLE_TEXTURE2D_LOD(_GripGravelMask, sampler_GripGravelMask, uv, 0).r * inside;
+                    clip(0.97 - mask);
+                }
+            #endif
         }
 
         // Posición en el mundo, con la grava hundida en los surcos. La usan todas las pasadas (también profundidad y
@@ -82,8 +136,12 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
         {
             float3 positionWS = TransformObjectToWorld(positionOS);
             #if defined(_SURFACE_GRAVEL)
-                float4 trail = SampleTrailLod(positionWS);
-                positionWS.y -= trail.g * _RutDepth * saturate(normalWS.y);
+                float2 uv = TrailUV(positionWS);
+                if (all(uv > 0.0) && all(uv < 1.0) && _GripTrailOn > 0.5)
+                {
+                    float h = _GripDeepGravel > 0.5 ? RutHeight(uv) : -TrailG(uv);
+                    positionWS.y += h * _RutDepth * saturate(normalWS.y);
+                }
             #endif
             return positionWS;
         }
@@ -158,6 +216,7 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
             {
                 UNITY_SETUP_INSTANCE_ID(input);
                 float3 positionWS = input.positionWS;
+                ClipUnderGravel(positionWS);
                 float3 normalWS = normalize(input.normalWS);
                 float3 viewDirWS = GetWorldSpaceNormalizeViewDir(positionWS);
                 float2 trailUV = TrailUV(positionWS);
@@ -185,7 +244,41 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
                     float stoneScale = _BumpStrength * 0.6 * saturate(normalWS.y);
                     float3 bump = float3(-(hX - hC), 0, -(hZ - hC)) * stoneScale * 8.0;
 
-                    if (trailInside > 0.0)
+                    if (trailInside > 0.0 && _GripDeepGravel > 0.5)
+                    {
+                        // Normal sacada de la altura del surco y del reborde (como si la malla fuera mucho más fina).
+                        float h0 = RutHeight(trailUV);
+                        float c0 = trail.g;
+                        float eW = 0.12;
+                        float eUV = eW * _GripTrailRect.z;
+                        if (abs(h0) > 0.002 || c0 > 0.002)
+                        {
+                            float hX = RutHeight(trailUV + float2(eUV, 0));
+                            float hZ = RutHeight(trailUV + float2(0, eUV));
+                            float slopeScale = _RutDepth / eW * saturate(normalWS.y);
+                            bump += float3(-(hX - h0), 0, -(hZ - h0)) * slopeScale * 1.8 * _BumpStrength;
+
+                            // Dibujo del neumático en el fondo del surco: rayas cruzadas a la marcha.
+                            float2 dir = trail.ba;
+                            float dirLength = length(dir);
+                            dir = dirLength > 0.01 ? dir / dirLength : float2(1, 0);
+                            float wave = dot(positionWS.xz, dir) * (6.2831853 / 0.16);
+                            float tread = smoothstep(0.35, 0.9, c0);
+                            bump.xz += dir * cos(wave) * 0.22 * tread * _BumpStrength;
+
+                            // Piedras removidas: dentro del surco otra escala de la textura, más oscura y húmeda;
+                            // en el reborde, piedras sueltas más claras.
+                            float2 rp = float2(positionWS.x * 0.8 - positionWS.z * 0.6, positionWS.x * 0.6 + positionWS.z * 0.8);
+                            half3 churned = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, rp / max(_Tiling * 0.55, 0.01)).rgb;
+                            albedo = lerp(albedo, churned, c0 * 0.55h);
+                            albedo *= 1.0h - c0 * 0.5h - sin(wave) * 0.06h * tread;
+                            albedo *= 1.0h + (half)min(h0, 0.0) * 0.45h;     // sombra en lo hondo del surco
+                            half rim = (half)saturate(h0 + c0);
+                            albedo *= 1.0h + rim * 0.55h;                    // grava apartada, más clara y seca
+                            smoothness = lerp(smoothness, 0.45h, c0 * 0.6h);
+                        }
+                    }
+                    else if (trailInside > 0.0)
                     {
                         float t = _GripTrailTexel;
                         float rX = RutHeight(trailUV + float2(t, 0)) - RutHeight(trailUV - float2(t, 0));
@@ -201,6 +294,19 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
                     normalWS = normalize(normalWS + bump);
                     albedo *= lerp(0.85h, 1.08h, hC);
                 #elif defined(_SURFACE_GRASS)
+                    if (_GripStyleOn > 0.5)
+                    {
+                        // Colores de la paleta mezclados con ruido a gran escala; la textura solo da un poco de detalle.
+                        half lum = dot(albedo, half3(0.299h, 0.587h, 0.114h));
+                        float2 q = positionWS.xz * _GripGrassPatchScale;
+                        half n1 = SAMPLE_TEXTURE2D(_NoiseTex, sampler_NoiseTex, q).r;
+                        half n2 = SAMPLE_TEXTURE2D(_NoiseTex, sampler_NoiseTex, q * 3.1 + 0.37).r;
+                        half3 styled = lerp(_GripGrassA.rgb, _GripGrassB.rgb, smoothstep(0.42h, 0.62h, n1));
+                        styled = lerp(styled, _GripGrassC.rgb, smoothstep(0.5h, 0.72h, n2) * 0.75h);
+                        half detail = lerp(0.88h, 1.1h, saturate((lum - 0.12h) * 3.0h));
+                        albedo = styled * detail / max(_BaseColor.rgb, half3(0.05h, 0.05h, 0.05h));
+                    }
+
                     // Hierba tumbada: más clara y amarillenta, con el centro de la rodada algo más oscuro.
                     half flattened = trail.r;
                     albedo = lerp(albedo, albedo * half3(1.5h, 1.42h, 0.85h) * _TrailTint.rgb, flattened * 0.85h);
@@ -267,7 +373,13 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
-            float4 shadowVert(Attributes input) : SV_POSITION
+            struct ShadowVaryings
+            {
+                float4 positionCS : SV_POSITION;
+                float3 positionWS : TEXCOORD0;
+            };
+
+            ShadowVaryings shadowVert(Attributes input)
             {
                 UNITY_SETUP_INSTANCE_ID(input);
                 float3 normalWS = TransformObjectToWorldNormal(input.normalOS);
@@ -283,10 +395,17 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
                 #else
                     positionCS.z = max(positionCS.z, UNITY_NEAR_CLIP_VALUE);
                 #endif
-                return positionCS;
+                ShadowVaryings output;
+                output.positionCS = positionCS;
+                output.positionWS = positionWS;
+                return output;
             }
 
-            half4 shadowFrag() : SV_Target { return 0; }
+            half4 shadowFrag(ShadowVaryings input) : SV_Target
+            {
+                ClipUnderGravel(input.positionWS);
+                return 0;
+            }
             ENDHLSL
         }
 
@@ -310,14 +429,27 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
-            float4 depthVert(Attributes input) : SV_POSITION
+            struct DepthVaryings
+            {
+                float4 positionCS : SV_POSITION;
+                float3 positionWS : TEXCOORD0;
+            };
+
+            DepthVaryings depthVert(Attributes input)
             {
                 UNITY_SETUP_INSTANCE_ID(input);
                 float3 normalWS = TransformObjectToWorldNormal(input.normalOS);
-                return TransformWorldToHClip(GroundPositionWS(input.positionOS.xyz, normalWS));
+                DepthVaryings output;
+                output.positionWS = GroundPositionWS(input.positionOS.xyz, normalWS);
+                output.positionCS = TransformWorldToHClip(output.positionWS);
+                return output;
             }
 
-            half depthFrag() : SV_Target { return 0; }
+            half depthFrag(DepthVaryings input) : SV_Target
+            {
+                ClipUnderGravel(input.positionWS);
+                return 0;
+            }
             ENDHLSL
         }
 
@@ -344,6 +476,7 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
             {
                 float4 positionCS : SV_POSITION;
                 float3 normalWS : TEXCOORD0;
+                float3 positionWS : TEXCOORD1;
             };
 
             Varyings dnVert(Attributes input)
@@ -351,12 +484,14 @@ Shader "Universal Render Pipeline/GripArt/Suelo"
                 UNITY_SETUP_INSTANCE_ID(input);
                 Varyings output;
                 output.normalWS = TransformObjectToWorldNormal(input.normalOS);
-                output.positionCS = TransformWorldToHClip(GroundPositionWS(input.positionOS.xyz, output.normalWS));
+                output.positionWS = GroundPositionWS(input.positionOS.xyz, output.normalWS);
+                output.positionCS = TransformWorldToHClip(output.positionWS);
                 return output;
             }
 
             half4 dnFrag(Varyings input) : SV_Target
             {
+                ClipUnderGravel(input.positionWS);
                 return half4(NormalizeNormalPerPixel(input.normalWS), 0.0);
             }
             ENDHLSL

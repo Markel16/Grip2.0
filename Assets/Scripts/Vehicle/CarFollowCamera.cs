@@ -132,6 +132,32 @@ public sealed class CarFollowCamera : MonoBehaviour
 
     private CameraView CurrentView => views[currentViewIndex];
 
+    // Vista aérea (estilo maqueta, con desenfoque tilt-shift de GripArtStyle). Se añade en Play si no está en la lista.
+    public const string AerialViewName = "Aérea";
+    public bool IsAerialView => views != null && views.Length > 0 && currentViewIndex < views.Length && CurrentView.name == AerialViewName;
+    public float FocusDistance => target != null ? Vector3.Distance(transform.position, target.transform.position) : 0f;
+
+    private void AddAerialView()
+    {
+        if (views == null)
+        {
+            return;
+        }
+
+        foreach (CameraView view in views)
+        {
+            if (view != null && view.name == AerialViewName)
+            {
+                return;
+            }
+        }
+
+        CameraView[] withAerial = new CameraView[views.Length + 1];
+        System.Array.Copy(views, withAerial, views.Length);
+        withAerial[views.Length] = new CameraView(AerialViewName, ViewKind.Chase, new Vector3(0f, 20f, -22f), 14f, 0f, 34f, 0f);
+        views = withAerial;
+    }
+
     private void Awake()
     {
         followCamera = GetComponent<Camera>();
@@ -144,6 +170,8 @@ public sealed class CarFollowCamera : MonoBehaviour
         {
             return;
         }
+
+        AddAerialView();
 
         if (target == null)
         {

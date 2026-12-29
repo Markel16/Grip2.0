@@ -16,7 +16,8 @@ public enum GripSurfaceKind
 //  1. Cambia los materiales del suelo por los de GripArt según su nombre: road/asfalto -> asfalto, grey -> hormigón,
 //     sand/grava -> grava, grass/césped -> césped. Los nuevos conservan la palabra clave en el nombre ("road (GripArt)"),
 //     así que la IA (RacingLine) y la lluvia (RaceLighting) los siguen reconociendo.
-//  2. Añade GripGroundInteraction (rastro de las ruedas y partículas) y GripGrassField (hierba que se aplasta).
+//  2. Añade GripGroundInteraction (rastro de las ruedas y partículas), GripGrassField (hierba de antes) y
+//     GripInfiniteGrass (hierba infinita en la GPU y grava profunda; F7 cambia entre lo nuevo y lo de antes).
 // Para verlo también fuera de Play: Grip > Arte > Poner suelo GripArt en la escena abierta.
 public static class GripArtSurfaces
 {
@@ -79,6 +80,8 @@ public static class GripArtSurfaces
         SceneManager.MoveGameObjectToScene(systems, scene);
         systems.AddComponent<GripGroundInteraction>();
         systems.AddComponent<GripGrassField>();
+        systems.AddComponent<GripInfiniteGrass>();
+        systems.AddComponent<GripArtStyle>();
         if (changed > 0)
         {
             Debug.Log($"[GripArt] Suelo: {changed} materiales cambiados por los de GripArt en '{scene.name}'.");
@@ -241,7 +244,7 @@ public static class GripArtSurfaces
                 break;
             case GripSurfaceKind.Gravel:
                 texture = "grava"; keyword = "_SURFACE_GRAVEL"; surface = 2f;
-                tiling = 2.2f; smoothness = 0.08f; macro = 0.12f; bump = 1.2f; rut = 0.14f;
+                tiling = 2.2f; smoothness = 0.08f; macro = 0.12f; bump = 1.2f; rut = 0.17f;
                 name = "sand grava (GripArt)";
                 break;
             case GripSurfaceKind.Grass:

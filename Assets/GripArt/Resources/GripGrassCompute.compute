@@ -1,0 +1,108 @@
+// Hierba infinita de GripArt (como "Infinite Grass" de Youssef Afella): en cada fotograma se recorre en la GPU una
+// rejilla alrededor de la cámara y se decide dónde va cada brizna, sin guardar la hierba de todo el circuito.
+//  - Solo la parte de la rejilla que cae dentro del campo de visión (el script manda solo ese rectángulo).
+//  - Solo donde hay césped: mapa del suelo visto desde arriba (R = altura, G = 1 si es césped), hecho una vez al cargar.
+//  - Lejos de la cámara hay menos briznas (densidad completa hasta _FullDensityDistance y luego cae con la distancia).
+// El resultado (posición y número al azar de cada brizna) lo dibuja el shader GripArt/HierbaGPU con instancing indirecto.
+#pragma kernel Generate
+
+AppendStructuredBuffer<float4> _Blades;
+Texture2D<float2> _GroundMap;
+
+float4 _MapRect;        // x, z mínimas; 1/ancho, 1/largo (en metros)
+float4 _MapSize;        // ancho, alto (texels)
+float4 _Grid;           // primera celda x, primera celda z, celdas en x, celdas en z
+float4 _CameraPos;      // xyz
+float4 _FrustumPlanes[6];
+float _Spacing;
+float _DrawDistance;
+float _FullDensityDistance;
+float _CullRadius;
+
+uint Hash(uint x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352dU;
+    x ^= x >> 15;
+    x *= 0x846ca68bU;
+    x ^= x >> 16;
+    return x;
+}
+
+float Rand(uint seed)
+{
+    return (Hash(seed) & 0x00FFFFFF) / 16777216.0;
+}
+
+[numthreads(8, 8, 1)]
+void Generate(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)_Grid.z || id.y >= (uint)_Grid.w)
+    {
+        return;
+    }
+
+    int ix = (int)_Grid.x + (int)id.x;
+    int iz = (int)_Grid.y + (int)id.y;
+    uint seed = Hash(asuint(ix) * 73856093U ^ Hash(asuint(iz) * 19349663U));
+    float2 jitter = float2(Rand(seed), Rand(seed + 1U));
+    float2 p = (float2(ix, iz) + jitter) * _Spacing;
+
+    float2 toCamera = p - _CameraPos.xz;
+    float flatDistance = length(toCamera);
+    if (flatDistance > _DrawDistance)
+    {
+        return;
+    }
+
+    // Menos briznas a lo lejos.
+    if (flatDistance > _FullDensityDistance)
+    {
+        float keep = _FullDensityDistance / flatDistance;
+        if (Rand(seed + 2U) > keep * keep)
+        {
+            return;
+        }
+    }
+
+    // Mapa del suelo: mezcla de los 4 texels de alrededor, solo con los que son césped.
+    float2 texel = (p - _MapRect.xy) * _MapRect.zw * _MapSize.xy - 0.5;
+    int2 i0 = (int2)floor(texel);
+    float2 f = texel - i0;
+    if (i0.x < 0 || i0.y < 0 || i0.x + 1 >= (int)_MapSize.x || i0.y + 1 >= (int)_MapSize.y)
+    {
+        return;
+    }
+
+    float2 s00 = _GroundMap.Load(int3(i0, 0));
+    float2 s10 = _GroundMap.Load(int3(i0 + int2(1, 0), 0));
+    float2 s01 = _GroundMap.Load(int3(i0 + int2(0, 1), 0));
+    float2 s11 = _GroundMap.Load(int3(i0 + int2(1, 1), 0));
+    float w00 = (1 - f.x) * (1 - f.y) * s00.y;
+    float w10 = f.x * (1 - f.y) * s10.y;
+    float w01 = (1 - f.x) * f.y * s01.y;
+    float w11 = f.x * f.y * s11.y;
+    float grass = w00 + w10 + w01 + w11;
+    if (grass < 0.55)
+    {
+        return;
+    }
+
+    float height = (w00 * s00.x + w10 * s10.x + w01 * s01.x + w11 * s11.x) / grass;
+    float3 position = float3(p.x, height, p.y);
+    if (distance(position, _CameraPos.xyz) > _DrawDistance)
+    {
+        return;
+    }
+
+    float3 center = position + float3(0, _CullRadius * 0.5, 0);
+    [unroll] for (int i = 0; i < 6; i++)
+    {
+        if (dot(_FrustumPlanes[i].xyz, center) + _FrustumPlanes[i].w < -_CullRadius)
+        {
+            return;
+        }
+    }
+
+    _Blades.Append(float4(position, Rand(seed + 3U)));
+}
