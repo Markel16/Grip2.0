@@ -11,6 +11,7 @@ using UnityEngine.Rendering.Universal;
 // - Bosques: árboles agrupados fuera de la pista, dibujados con instancing (sin colisiones: están lejos de la pista).
 // - Vista aérea de la cámara ("Aérea") con desenfoque de maqueta (tilt-shift).
 // La luz, el cielo y la niebla del estilo están en RaceLighting (look "arcade"), que también lee Enabled.
+// Árboles con viento (shader GripArt/ArbolViento): se doblan con las mismas ráfagas que la hierba y las hojas tiemblan.
 // F8 activa y desactiva todo el estilo en Play, para comparar.
 [DisallowMultipleComponent]
 public sealed class GripArtStyle : MonoBehaviour
@@ -49,6 +50,9 @@ public sealed class GripArtStyle : MonoBehaviour
     [SerializeField] private bool palette = true;
     [SerializeField] private bool forests = true;
     [SerializeField] private bool aerialTiltShift = true;
+    [Tooltip("Viento en los árboles (shader GripArt/ArbolViento): se doblan con las mismas ráfagas que la hierba.")]
+    [SerializeField] private bool treeWind = true;
+    [SerializeField, Range(0f, 3f)] private float treeWindStrength = 1.2f;
     [SerializeField] private Key toggleKey = Key.F8;
     [Tooltip("Hace dos capturas seguidas, sin y con el estilo, en la carpeta Capturas del proyecto.")]
     [SerializeField] private Key compareCaptureKey = Key.F9;
@@ -58,14 +62,20 @@ public sealed class GripArtStyle : MonoBehaviour
     [SerializeField, Min(5f)] private float grassPatchMeters = 55f;
 
     [Header("Bosques")]
-    [SerializeField, Range(0, 6000)] private int maximumTrees = 3000;
+    [SerializeField, Range(0, 12000)] private int maximumTrees = 5000;
     [Tooltip("Distancia mínima de un árbol a la trazada (metros).")]
-    [SerializeField, Min(5f)] private float clearanceFromTrack = 24f;
+    [SerializeField, Min(5f)] private float clearanceFromTrack = 13f;
     [Tooltip("Altura de los árboles del bosque, en metros (mínima y máxima).")]
     [SerializeField] private Vector2 treeHeightMeters = new Vector2(7f, 14f);
     [Tooltip("Los árboles que ya había en la escena se agrandan esto, para que tengan escala junto a las gradas.")]
     [SerializeField, Min(0.5f)] private float sceneTreeScale = 1.4f;
-    [SerializeField, Min(50f)] private float forestDrawDistance = 450f;
+    [SerializeField, Min(50f)] private float forestDrawDistance = 600f;
+    [Tooltip("Separación de la rejilla en la que se prueban árboles (metros). Menos = bosque más tupido.")]
+    [SerializeField, Range(2.5f, 10f)] private float forestSpacing = 4.2f;
+    [Tooltip("A partir de esta distancia de la pista (sumada a la distancia mínima) el bosque es una masa continua.")]
+    [SerializeField, Min(20f)] private float forestBackdropDistance = 110f;
+    [Tooltip("Metros libres de árboles alrededor de gradas, boxes, carpas y edificios.")]
+    [SerializeField, Min(0f)] private float clearanceFromBuildings = 14f;
     [SerializeField] private int seed = 7;
 
     private static readonly int StyleOnId = Shader.PropertyToID("_GripStyleOn");
@@ -75,6 +85,11 @@ public sealed class GripArtStyle : MonoBehaviour
     private static readonly int GrassScaleId = Shader.PropertyToID("_GripGrassPatchScale");
     private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
     private static readonly int ColorId = Shader.PropertyToID("_Color");
+    private static readonly int TreeWindId = Shader.PropertyToID("_GripTreeWind");
+    private static readonly int WindNoiseId = Shader.PropertyToID("_GripWindNoise");
+    public const string TreeWindShaderName = "Universal Render Pipeline/GripArt/ArbolViento";
+    private Shader windShader;
+    private readonly Dictionary<Material, Material> windCopies = new Dictionary<Material, Material>();
 
     // Materiales originales de cada renderer y sus copias con la paleta.
     private readonly Dictionary<Renderer, Material[]> originalMaterials = new Dictionary<Renderer, Material[]>();
@@ -92,6 +107,8 @@ public sealed class GripArtStyle : MonoBehaviour
     }
 
     private readonly List<TreeBatch> treeBatches = new List<TreeBatch>();
+    // Árboles sueltos de la escena que quedan en medio de un claro: con el estilo se esconden (el bosque los sustituye).
+    private readonly List<Renderer> loneSceneTreeRenderers = new List<Renderer>();
     private readonly List<Material> ownedMaterials = new List<Material>();
     private readonly Plane[] frustum = new Plane[6];
     private int forestTreeCount;
@@ -111,6 +128,14 @@ public sealed class GripArtStyle : MonoBehaviour
     {
         CollectPalette();
         CollectSceneTrees();
+        windShader = treeWind ? Shader.Find(TreeWindShaderName) : null;
+        if (treeWind && windShader == null)
+        {
+            Debug.LogWarning("[GripArt] No se encuentra el shader " + TreeWindShaderName + ": árboles sin viento.");
+        }
+
+        Shader.SetGlobalTexture(WindNoiseId, Resources.Load<Texture2D>(GripArtSurfaces.TextureFolder + "ruido"));
+        AddWindToSceneTrees();
         if (forests)
         {
             BuildForests();
@@ -125,6 +150,7 @@ public sealed class GripArtStyle : MonoBehaviour
     private void OnDestroy()
     {
         Shader.SetGlobalFloat(StyleOnId, 0f);
+        Shader.SetGlobalFloat(TreeWindId, 0f);
         RestoreMaterials();
         foreach (Material material in ownedMaterials)
         {
@@ -207,8 +233,9 @@ public sealed class GripArtStyle : MonoBehaviour
         Shader.SetGlobalColor(GrassBId, Palette.GrassLight);
         Shader.SetGlobalColor(GrassCId, Palette.GrassDark);
         Shader.SetGlobalFloat(GrassScaleId, 1f / Mathf.Max(5f, grassPatchMeters));
+        Shader.SetGlobalFloat(TreeWindId, Enabled && treeWind ? treeWindStrength : 0f);
 
-        if (Enabled && palette)
+        if (Enabled && (palette || treeWind))
         {
             foreach (KeyValuePair<Renderer, Material[]> pair in styledMaterials)
             {
@@ -228,6 +255,14 @@ public sealed class GripArtStyle : MonoBehaviour
             if (tree != null)
             {
                 tree.localScale = Enabled && forests ? scale * sceneTreeScale : scale;
+            }
+        }
+
+        foreach (Renderer renderer in loneSceneTreeRenderers)
+        {
+            if (renderer != null)
+            {
+                renderer.enabled = !(Enabled && forests);
             }
         }
     }
@@ -380,6 +415,99 @@ public sealed class GripArtStyle : MonoBehaviour
         }
     }
 
+    // ---------- Viento en los árboles ----------
+
+    // Los árboles de la escena usan copias de sus materiales con el shader de viento (con la paleta si la tenían).
+    private void AddWindToSceneTrees()
+    {
+        if (windShader == null)
+        {
+            return;
+        }
+
+        int count = 0;
+        foreach ((Transform tree, _) in sceneTrees)
+        {
+            if (tree == null)
+            {
+                continue;
+            }
+
+            foreach (MeshRenderer renderer in tree.GetComponentsInChildren<MeshRenderer>())
+            {
+                Material[] current = styledMaterials.TryGetValue(renderer, out Material[] styled) ? styled : renderer.sharedMaterials;
+                Material[] wind = new Material[current.Length];
+                bool any = false;
+                for (int i = 0; i < current.Length; i++)
+                {
+                    wind[i] = GetWindCopy(current[i]);
+                    any |= wind[i] != current[i];
+                }
+
+                if (!any)
+                {
+                    continue;
+                }
+
+                if (!originalMaterials.ContainsKey(renderer))
+                {
+                    originalMaterials[renderer] = renderer.sharedMaterials;
+                }
+
+                styledMaterials[renderer] = wind;
+                count++;
+            }
+        }
+
+        if (count > 0)
+        {
+            Debug.Log($"[GripArt] Viento en {count} piezas de árbol de la escena (y en los bosques).");
+        }
+    }
+
+    // Copia de un material con el shader de viento: mismo color y textura. Las partes verdes son copa (hojas que tiemblan).
+    private Material GetWindCopy(Material source)
+    {
+        if (source == null || windShader == null)
+        {
+            return source;
+        }
+
+        if (windCopies.TryGetValue(source, out Material cached))
+        {
+            return cached;
+        }
+
+        string shader = source.shader != null ? source.shader.name : string.Empty;
+        bool lit = shader.StartsWith("Universal Render Pipeline/Lit") || shader.StartsWith("Universal Render Pipeline/Simple Lit")
+            || shader.StartsWith("Universal Render Pipeline/Unlit");
+        if (!lit)
+        {
+            windCopies[source] = source;
+            return source;
+        }
+
+        Color color = source.HasProperty(BaseColorId) ? source.GetColor(BaseColorId) : source.HasProperty(ColorId) ? source.GetColor(ColorId) : Color.white;
+        Material result = new Material(windShader) { name = source.name + " (viento)", enableInstancing = true };
+        result.SetColor(BaseColorId, color);
+        if (source.HasProperty("_BaseMap") && source.GetTexture("_BaseMap") != null)
+        {
+            result.SetTexture("_BaseMap", source.GetTexture("_BaseMap"));
+            result.SetTextureScale("_BaseMap", source.GetTextureScale("_BaseMap"));
+            result.SetTextureOffset("_BaseMap", source.GetTextureOffset("_BaseMap"));
+        }
+
+        result.SetFloat("_Smoothness", source.HasProperty("_Smoothness") ? Mathf.Min(source.GetFloat("_Smoothness"), 0.25f) : 0.15f);
+        Color.RGBToHSV(color, out float h, out float sat, out _);
+        string name = source.name.ToLowerInvariant();
+        bool leaves = (h > 0.15f && h < 0.5f && sat > 0.2f) || name.Contains("hoja") || name.Contains("leaf") || name.Contains("leaves")
+            || name.Contains("copa") || name.Contains("foliage");
+        result.SetFloat("_LeafFlutter", leaves ? 1f : 0f);
+        ownedMaterials.Add(result);
+        windCopies[source] = result;
+        return result;
+    }
+
     private void BuildForests()
     {
         if (sceneTrees.Count == 0)
@@ -470,68 +598,217 @@ public sealed class GripArtStyle : MonoBehaviour
             area.Encapsulate(line.GetPoint(i));
         }
 
-        area.Expand(new Vector3(220f, 0f, 220f));
+        area.Expand(new Vector3(300f, 0f, 300f));
         TrackGrid grid = new TrackGrid(line, 20f);
 
         System.Random random = new System.Random(seed);
-        // Por cada plantilla y cada parte, dos variantes de color (más claro y más oscuro).
+        // Por cada plantilla y cada parte, tres variantes de color: normal, oscura (dentro del bosque) y clara (borde).
         Dictionary<(int template, int part, int sub, int variant), TreeBatch> batches = new Dictionary<(int, int, int, int), TreeBatch>();
         Dictionary<(int, int, int, int, Vector2Int), List<Matrix4x4>> chunked = new Dictionary<(int, int, int, int, Vector2Int), List<Matrix4x4>>();
 
-        int clusters = Mathf.Clamp(Mathf.RoundToInt(area.size.x * area.size.z / 6000f), 20, 200);
-        int placed = 0;
-        for (int c = 0; c < clusters && placed < maximumTrees; c++)
+        // Plantillas pequeñas (para arbolitos y arbustos del borde): por nombre, o la mitad más baja.
+        List<int> smallTemplates = new List<int>();
+        for (int i = 0; i < templates.Count; i++)
         {
-            Vector3 center = new Vector3(Lerp(area.min.x, area.max.x, random), 0f, Lerp(area.min.z, area.max.z, random));
-            float centerClear = grid.Distance(center);
-            if (centerClear < clearanceFromTrack + 10f)
+            if (templateNames[i].ToLowerInvariant().Contains("small"))
+            {
+                smallTemplates.Add(i);
+            }
+        }
+
+        if (smallTemplates.Count == 0)
+        {
+            smallTemplates.AddRange(System.Linq.Enumerable.Range(0, templates.Count));
+        }
+
+        // Mapa del bosque con ruido a dos escalas: dónde hay bosquecillos y dónde claros. Cerca de la pista solo los
+        // centros de los grupos tienen árboles (grupos sueltos que no tapan la vista); lejos, casi todo es bosque y
+        // cierra el horizonte. Dentro de cada grupo, en el borde arbolitos y arbustos, en el centro árboles altos.
+        float ox = seed * 13.17f + 100f, oz = seed * 7.31f + 100f;
+        float backdrop = clearanceFromTrack + forestBackdropDistance;
+        int placed = 0, edgeTrees = 0;
+        void Place(Vector3 ground, int t, float height, int variant, float yaw, float lean, Vector2 squash)
+        {
+            Quaternion rotation = Quaternion.Euler(lean * 0.6f, yaw, lean);
+            Vector3 scale = new Vector3(squash.x, 1f, squash.y) * (height / templateHeights[t]);
+            Matrix4x4 root = Matrix4x4.TRS(ground, rotation, scale);
+            Vector2Int chunk = new Vector2Int(Mathf.FloorToInt(ground.x / 100f), Mathf.FloorToInt(ground.z / 100f));
+            List<(Mesh mesh, Material[] materials, Matrix4x4 local)> parts = templates[t];
+            for (int part = 0; part < parts.Count; part++)
+            {
+                for (int sub = 0; sub < parts[part].mesh.subMeshCount; sub++)
+                {
+                    var key = (t, part, sub, variant, chunk);
+                    if (!chunked.TryGetValue(key, out List<Matrix4x4> list))
+                    {
+                        list = new List<Matrix4x4>();
+                        chunked[key] = list;
+                    }
+
+                    list.Add(root * parts[part].local);
+                }
+            }
+
+            placed++;
+        }
+
+        // Borde del terreno: ahí el bosque es una masa alta y continua, para que no se vea el final del césped.
+        Bounds terrain = default;
+        bool hasTerrain = false;
+        foreach (MeshRenderer renderer in FindObjectsByType<MeshRenderer>())
+        {
+            if (!GripArtSurfaces.IsGround(renderer) || renderer.GetComponentInParent<Rigidbody>() != null)
             {
                 continue;
             }
 
-            float radius = Lerp(14f, 34f, random);
-            int count = Mathf.RoundToInt(radius * radius * Lerp(0.06f, 0.1f, random));
-            int template = random.Next(templates.Count);
-            for (int k = 0; k < count && placed < maximumTrees; k++)
+            foreach (Material material in renderer.sharedMaterials)
             {
-                float angle = (float)random.NextDouble() * Mathf.PI * 2f;
-                float distance = Mathf.Sqrt((float)random.NextDouble()) * radius;
-                Vector3 p = center + new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * distance;
-                if (grid.Distance(p) < clearanceFromTrack || !TryGrassGround(p, out Vector3 ground))
+                if (GripArtSurfaces.IsGrassMaterial(material))
+                {
+                    if (hasTerrain) terrain.Encapsulate(renderer.bounds); else terrain = renderer.bounds;
+                    hasTerrain = true;
+                    break;
+                }
+            }
+        }
+
+        float EdgeBand(Vector3 p)
+        {
+            if (!hasTerrain)
+            {
+                return 0f;
+            }
+
+            float edge = Mathf.Min(Mathf.Min(p.x - terrain.min.x, terrain.max.x - p.x), Mathf.Min(p.z - terrain.min.z, terrain.max.z - p.z));
+            return 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(10f, 75f, edge));
+        }
+
+        float ForestNoise(Vector3 p) => Mathf.PerlinNoise(p.x / 85f + ox, p.z / 85f + oz) * 0.7f + Mathf.PerlinNoise(p.x / 28f - ox, p.z / 28f + oz) * 0.3f;
+        float Threshold(Vector3 p, float d)
+        {
+            float band = Mathf.InverseLerp(clearanceFromTrack, backdrop, d);
+            band = Mathf.Max(band * band * (3f - 2f * band), EdgeBand(p));
+            return Mathf.Lerp(0.64f, 0.3f, band);
+        }
+
+        // Árboles sueltos de la escena en medio de un claro: se esconden casi todos (queda alguno, como árbol aislado).
+        foreach ((Transform tree, _) in sceneTrees)
+        {
+            if (tree == null)
+            {
+                continue;
+            }
+
+            Vector3 tp = tree.position;
+            float td = grid.Distance(tp);
+            if (td > clearanceFromTrack && ForestNoise(tp) < Threshold(tp, td) - 0.04f && random.NextDouble() < 0.75)
+            {
+                loneSceneTreeRenderers.AddRange(tree.GetComponentsInChildren<Renderer>());
+            }
+        }
+
+        // Gradas, boxes y edificios: alrededor no se ponen árboles (se tienen que ver, y no deben atravesarlos).
+        List<Bounds> buildings = new List<Bounds>();
+        foreach (MeshRenderer renderer in FindObjectsByType<MeshRenderer>())
+        {
+            if (GripArtSurfaces.IsGround(renderer) || renderer.GetComponentInParent<Rigidbody>() != null)
+            {
+                continue;
+            }
+
+            for (Transform t = renderer.transform; t != null; t = t.parent)
+            {
+                string name = t.name.ToLowerInvariant();
+                if (name.Contains("grand") || name.Contains("grada") || name.Contains("tribuna") || name.Contains("pits") || name.Contains("garage")
+                    || name.Contains("box") || name.Contains("tent") || name.Contains("carpa") || name.Contains("office") || name.Contains("edificio")
+                    || name.Contains("building") || name.Contains("billboard") || name.Contains("banner"))
+                {
+                    Bounds b = renderer.bounds;
+                    b.Expand(new Vector3(clearanceFromBuildings * 2f, 0f, clearanceFromBuildings * 2f));
+                    buildings.Add(b);
+                    break;
+                }
+            }
+        }
+
+        bool NearBuilding(Vector3 p)
+        {
+            foreach (Bounds b in buildings)
+            {
+                if (p.x > b.min.x && p.x < b.max.x && p.z > b.min.z && p.z < b.max.z)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        float step = Mathf.Max(2.5f, forestSpacing);
+        for (float x = area.min.x; x < area.max.x && placed < maximumTrees; x += step)
+        {
+            for (float z = area.min.z; z < area.max.z && placed < maximumTrees; z += step)
+            {
+                Vector3 p = new Vector3(x + Lerp(-0.45f, 0.45f, random) * step, 0f, z + Lerp(-0.45f, 0.45f, random) * step);
+                float d = grid.Distance(p);
+                if (d < clearanceFromTrack * 0.65f)
                 {
                     continue;
                 }
 
-                // Mezcla de plantillas dentro del grupo, pero sobre todo la del grupo.
-                int t = random.NextDouble() < 0.75 ? template : random.Next(templates.Count);
-                // Altura en metros (más altos en el centro del grupo), sea cual sea el tamaño del modelo.
-                float height = Lerp(treeHeightMeters.x, treeHeightMeters.y, random) * (distance < radius * 0.5f ? 1.1f : 0.9f);
-                Matrix4x4 root = Matrix4x4.TRS(ground, Quaternion.Euler(0f, (float)random.NextDouble() * 360f, 0f), Vector3.one * (height / templateHeights[t]));
+                float n = ForestNoise(p);
+                float edgeBand = EdgeBand(p);
+                float band = Mathf.Max(Mathf.InverseLerp(clearanceFromTrack, backdrop, d), edgeBand); // 0 junto a la pista, 1 al fondo
+                float threshold = Threshold(p, d);
+                if (n < threshold)
+                {
+                    continue; // claro
+                }
+
+                float depth = Mathf.Clamp01((n - threshold) / 0.16f);                   // 0 en el borde, 1 dentro
+                bool nearTrack = d < clearanceFromTrack;
+                float chance = nearTrack ? 0.12f : Mathf.Lerp(0.35f, 0.95f, depth) * Mathf.Lerp(0.65f, 1f, band);
+                if (random.NextDouble() > chance || NearBuilding(p) || !TryGrassGround(p, out Vector3 ground))
+                {
+                    continue;
+                }
+
+                // Especies por zonas (manchas grandes), con algún árbol de otra especie mezclado.
+                float species = Mathf.PerlinNoise(p.x / 150f - oz, p.z / 150f + ox);
+                int t = random.NextDouble() < 0.72
+                    ? Mathf.Clamp((int)(species * 1.5f * templates.Count - templates.Count * 0.25f), 0, templates.Count - 1)
+                    : random.Next(templates.Count);
+                float height;
+                int variant;
+                bool shrub = nearTrack || (depth < 0.3f && random.NextDouble() < 0.5);
+                if (shrub)
+                {
+                    // Arbusto o arbolito: hace de transición entre el césped y el bosque.
+                    t = smallTemplates[random.Next(smallTemplates.Count)];
+                    height = Lerp(1.8f, 4.2f, random);
+                    variant = random.NextDouble() < 0.6 ? 2 : 0;
+                    edgeTrees++;
+                }
+                else
+                {
+                    height = Lerp(treeHeightMeters.x, treeHeightMeters.y, random) * Mathf.Lerp(0.6f, 1.15f, depth) * Mathf.Lerp(1f, 1.12f, band)
+                        * Mathf.Lerp(1f, 1.35f, edgeBand);
+                    variant = depth > 0.65f ? 1 : depth < 0.35f ? 2 : random.Next(2);
+                }
+
                 if (placed == 0)
                 {
-                    Debug.Log($"[GripArt] Bosques: {templates.Count} modelos de árbol ({string.Join(", ", templateNames)}), primer árbol en {ground} a {grid.Distance(p):F0} m de la trazada.");
-                }
-                int variant = random.Next(2);
-                Vector2Int chunk = new Vector2Int(Mathf.FloorToInt(ground.x / 100f), Mathf.FloorToInt(ground.z / 100f));
-                List<(Mesh mesh, Material[] materials, Matrix4x4 local)> parts = templates[t];
-                for (int part = 0; part < parts.Count; part++)
-                {
-                    for (int sub = 0; sub < parts[part].mesh.subMeshCount; sub++)
-                    {
-                        var key = (t, part, sub, variant, chunk);
-                        if (!chunked.TryGetValue(key, out List<Matrix4x4> list))
-                        {
-                            list = new List<Matrix4x4>();
-                            chunked[key] = list;
-                        }
-
-                        list.Add(root * parts[part].local);
-                    }
+                    Debug.Log($"[GripArt] Bosques: {templates.Count} modelos de árbol ({string.Join(", ", templateNames)}), primer árbol en {ground} a {d:F0} m de la trazada.");
                 }
 
-                placed++;
+                Vector2 squash = new Vector2(Lerp(0.88f, 1.12f, random), Lerp(0.88f, 1.12f, random));
+                Place(ground, t, height, variant, (float)random.NextDouble() * 360f, Lerp(-3.5f, 3.5f, random), squash);
             }
         }
+
+        Debug.Log($"[GripArt] Bosques: {buildings.Count} piezas de gradas/boxes/edificios con zona libre alrededor.");
+        Debug.Log($"[GripArt] Bosques: {placed} árboles ({edgeTrees} arbolitos y arbustos de borde); {loneSceneTreeRenderers.Count} piezas de árboles sueltos escondidas.");
 
         foreach (KeyValuePair<(int t, int part, int sub, int variant, Vector2Int chunk), List<Matrix4x4>> pair in chunked)
         {
@@ -545,12 +822,14 @@ public sealed class GripArtStyle : MonoBehaviour
                     continue;
                 }
 
-                Material material = new Material(source) { name = source.name + " (bosque)", enableInstancing = true };
-                if (material.HasProperty(BaseColorId) && pair.Key.variant == 1)
+                Material material = new Material(GetWindCopy(source)) { name = source.name + " (bosque)", enableInstancing = true };
+                if (material.HasProperty(BaseColorId) && pair.Key.variant != 0)
                 {
-                    // Segunda variante: un poco más oscura, para que el bosque no sea de un solo verde.
+                    // Variante 1: más oscura (dentro del bosque). Variante 2: más clara y cálida (borde, arbustos).
                     Color color = source.GetColor(BaseColorId);
-                    material.SetColor(BaseColorId, new Color(color.r * 0.8f, color.g * 0.86f, color.b * 0.8f, color.a));
+                    material.SetColor(BaseColorId, pair.Key.variant == 1
+                        ? new Color(color.r * 0.8f, color.g * 0.86f, color.b * 0.8f, color.a)
+                        : new Color(Mathf.Min(1f, color.r * 1.1f), Mathf.Min(1f, color.g * 1.07f), color.b * 0.9f, color.a));
                 }
 
                 ownedMaterials.Add(material);
